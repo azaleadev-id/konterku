@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/phone_repository.dart';
 
@@ -31,6 +32,7 @@ class _PhoneDirectSalePageState extends State<PhoneDirectSalePage> {
   final _notesController = TextEditingController();
 
   bool _isSaving = false;
+  String _paymentMethod = 'cash';
 
   int get _purchasePrice => parseIntValue(_purchaseController.text);
   int get _sellingPrice => parseIntValue(_sellingController.text);
@@ -70,6 +72,7 @@ class _PhoneDirectSalePageState extends State<PhoneDirectSalePage> {
         condition: _conditionController.text.trim(),
         buyerName: _buyerController.text.trim(),
         notes: _notesController.text.trim(),
+        paymentMethod: _paymentMethod,
       );
       if (!mounted) {
         return;
@@ -158,21 +161,22 @@ class _PhoneDirectSalePageState extends State<PhoneDirectSalePage> {
                   title: 'Transaksi',
                   child: Column(
                     children: [
-                      TextFormField(
-                        controller: _purchaseController,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: 'Modal / Harga Beli',
-                          prefixText: 'Rp ',
-                          prefixIcon: Icon(Icons.shopping_bag_outlined),
+                      if (ApiClient.isOwner)
+                        TextFormField(
+                          controller: _purchaseController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Modal / Harga Beli',
+                            prefixText: 'Rp ',
+                            prefixIcon: Icon(Icons.shopping_bag_outlined),
+                          ),
+                          validator: _positiveNumber,
                         ),
-                        validator: _positiveNumber,
-                      ),
-                      const SizedBox(height: 14),
+                      if (ApiClient.isOwner) const SizedBox(height: 14),
                       TextFormField(
                         controller: _sellingController,
                         keyboardType: TextInputType.number,
@@ -197,6 +201,24 @@ class _PhoneDirectSalePageState extends State<PhoneDirectSalePage> {
                         ),
                       ),
                       const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: _paymentMethod,
+                        decoration: const InputDecoration(
+                          labelText: 'Metode pembayaran',
+                          prefixIcon: Icon(Icons.payment_outlined),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'cash', child: Text('Tunai')),
+                          DropdownMenuItem(
+                            value: 'transfer',
+                            child: Text('Transfer'),
+                          ),
+                          DropdownMenuItem(value: 'qris', child: Text('QRIS')),
+                        ],
+                        onChanged: (value) =>
+                            setState(() => _paymentMethod = value ?? 'cash'),
+                      ),
+                      const SizedBox(height: 14),
                       TextFormField(
                         controller: _notesController,
                         minLines: 2,
@@ -207,11 +229,12 @@ class _PhoneDirectSalePageState extends State<PhoneDirectSalePage> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      _SummaryLine(
-                        label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
-                        value: formatRupiah(_profit.abs()),
-                        valueColor: profitColor,
-                      ),
+                      if (ApiClient.isOwner)
+                        _SummaryLine(
+                          label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
+                          value: formatRupiah(_profit.abs()),
+                          valueColor: profitColor,
+                        ),
                     ],
                   ),
                 ),
@@ -268,12 +291,14 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentColor = AppCardColors.forKey(title);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: accentColor.withValues(alpha: 0.20),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),

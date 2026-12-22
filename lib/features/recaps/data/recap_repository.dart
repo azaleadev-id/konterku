@@ -31,9 +31,7 @@ class RecapRepository {
       end ? 59 : 0,
       end ? 59 : 0,
     );
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${date.year}-${two(date.month)}-${two(date.day)} '
-        '${two(date.hour)}:${two(date.minute)}:${two(date.second)}';
+    return formatBackendUtcDateTime(date);
   }
 }
 
@@ -44,6 +42,7 @@ class RecapSnapshot {
     required this.breakdown,
     required this.products,
     required this.expenseCategories,
+    required this.employeeSales,
   });
 
   final RecapPeriod period;
@@ -51,6 +50,7 @@ class RecapSnapshot {
   final RecapBreakdown breakdown;
   final List<RecapProductDetail> products;
   final List<RecapExpenseCategory> expenseCategories;
+  final List<RecapEmployeeSale> employeeSales;
 
   factory RecapSnapshot.fromJson(Map<String, dynamic> json) {
     return RecapSnapshot(
@@ -81,6 +81,35 @@ class RecapSnapshot {
                 .map(RecapExpenseCategory.fromJson)
                 .toList()
           : const [],
+      employeeSales: json['sales_by_employee'] is List
+          ? (json['sales_by_employee'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map(RecapEmployeeSale.fromJson)
+                .toList()
+          : const [],
+    );
+  }
+}
+
+class RecapEmployeeSale {
+  const RecapEmployeeSale({
+    required this.employeeId,
+    required this.employeeName,
+    required this.transactions,
+    required this.salesTotal,
+  });
+
+  final String employeeId;
+  final String employeeName;
+  final int transactions;
+  final int salesTotal;
+
+  factory RecapEmployeeSale.fromJson(Map<String, dynamic> json) {
+    return RecapEmployeeSale(
+      employeeId: json['employee_id']?.toString() ?? '',
+      employeeName: json['employee_name']?.toString() ?? '',
+      transactions: parseIntValue(json['transactions']),
+      salesTotal: parseMoney(json['sales_total']),
     );
   }
 }
@@ -133,6 +162,10 @@ class RecapBreakdown {
     required this.vouchers,
     required this.pulsa,
     required this.dataPackages,
+    required this.dana,
+    required this.tokenElectricity,
+    required this.transfer,
+    required this.cashWithdrawal,
     required this.expenses,
   });
 
@@ -142,7 +175,22 @@ class RecapBreakdown {
   final RecapSalesCategory vouchers;
   final RecapSalesCategory pulsa;
   final RecapSalesCategory dataPackages;
+  final RecapSalesCategory dana;
+  final RecapSalesCategory tokenElectricity;
+  final RecapSalesCategory transfer;
+  final RecapSalesCategory cashWithdrawal;
   final RecapExpenseSummary expenses;
+
+  int get totalModalExcludingServices =>
+      products.modal +
+      phones.modal +
+      vouchers.modal +
+      pulsa.modal +
+      dataPackages.modal +
+      dana.modal +
+      tokenElectricity.modal +
+      transfer.modal +
+      cashWithdrawal.modal;
 
   factory RecapBreakdown.fromJson(Map<String, dynamic> json) {
     return RecapBreakdown(
@@ -152,6 +200,14 @@ class RecapBreakdown {
       vouchers: RecapSalesCategory.fromJson(_map(json['vouchers'])),
       pulsa: RecapSalesCategory.fromJson(_map(json['pulsa'])),
       dataPackages: RecapSalesCategory.fromJson(_map(json['data_packages'])),
+      dana: RecapSalesCategory.fromJson(_map(json['dana'])),
+      tokenElectricity: RecapSalesCategory.fromJson(
+        _map(json['token_electricity']),
+      ),
+      transfer: RecapSalesCategory.fromJson(_map(json['transfer'])),
+      cashWithdrawal: RecapSalesCategory.fromJson(
+        _map(json['cash_withdrawal']),
+      ),
       expenses: RecapExpenseSummary.fromJson(_map(json['expenses'])),
     );
   }

@@ -5,7 +5,7 @@ class ApiConnectionService {
 
   Future<ApiConnectionStatus> checkApiConnection() async {
     try {
-      final response = await ApiClient.getJson('/', requiresApiKey: false);
+      final response = await ApiClient.getJson('/', requiresAuth: false);
       final data = response['data'];
 
       if (data is! Map<String, dynamic>) {
@@ -16,13 +16,13 @@ class ApiConnectionService {
 
       final name = data['name']?.toString();
       final version = data['version']?.toString();
-      if (name != 'QQ Jaya Cell API' || version == null || version.isEmpty) {
+      if (name == null || name.isEmpty || version == null || version.isEmpty) {
         return const ApiConnectionStatus.disconnected(
           'Identitas API tidak sesuai.',
         );
       }
 
-      final apiName = name ?? '';
+      final apiName = name;
       final apiVersion = version;
       return ApiConnectionStatus.connected(
         apiName: apiName,

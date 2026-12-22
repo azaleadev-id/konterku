@@ -11,6 +11,10 @@
 .svn/
 .swiftpm/
 migrate_working_dir/
+server.local.md
+server.md
+.env
+.env.*
 
 # IntelliJ related
 *.iml

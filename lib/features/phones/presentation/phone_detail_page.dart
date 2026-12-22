@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/formatters.dart';
+import '../../receipts/presentation/phone_receipt_preview_page.dart';
 import '../data/phone_repository.dart';
 import 'phone_form_page.dart';
 
@@ -94,6 +95,7 @@ class _PhoneDetailPageState extends State<PhoneDetailPage> {
         id: phone.id,
         sellingPrice: result.sellingPrice,
         buyerName: result.buyerName,
+        paymentMethod: result.paymentMethod,
       );
       if (!mounted) {
         return;
@@ -122,6 +124,14 @@ class _PhoneDetailPageState extends State<PhoneDetailPage> {
     }
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _openReceipt(PhoneStockItem phone) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => PhoneReceiptPreviewPage(phone: phone),
+      ),
+    );
   }
 
   @override
@@ -161,6 +171,9 @@ class _PhoneDetailPageState extends State<PhoneDetailPage> {
               else ...[
                 _PhoneInfoCard(phone: phone),
                 const SizedBox(height: 16),
+                if (phone.isSold)
+                  _ReceiptActionCard(onPreview: () => _openReceipt(phone)),
+                if (phone.isSold) const SizedBox(height: 16),
                 if (!phone.isSold)
                   _ActionCard(
                     isMutating: _isMutating,
@@ -222,11 +235,12 @@ class _PhoneInfoCard extends StatelessWidget {
               value: formatLongDateTime(phone.saleDate!),
             ),
           ],
-          const SizedBox(height: 12),
-          _InfoRow(
-            label: 'Harga Beli',
-            value: formatRupiah(phone.purchasePrice),
-          ),
+          if (ApiClient.isOwner) const SizedBox(height: 12),
+          if (ApiClient.isOwner)
+            _InfoRow(
+              label: 'Harga Beli',
+              value: formatRupiah(phone.purchasePrice),
+            ),
           const SizedBox(height: 12),
           _InfoRow(
             label: phone.isSold ? 'Harga Jual Final' : 'Harga Jual Target',
@@ -235,7 +249,7 @@ class _PhoneInfoCard extends StatelessWidget {
                 : formatRupiah(phone.targetOrSellingPrice!),
           ),
           const SizedBox(height: 12),
-          _InfoRow(
+          if (ApiClient.isOwner) _InfoRow(
             label: resultLabel,
             value: result == null ? '-' : formatRupiah(result.abs()),
             valueColor: result == null || result >= 0
@@ -308,6 +322,7 @@ class _SellPhoneSheetState extends State<_SellPhoneSheet> {
   late final TextEditingController _priceController;
   final _buyerController = TextEditingController();
   bool _isSubmitting = false;
+  String _paymentMethod = 'cash';
 
   @override
   void initState() {
@@ -338,6 +353,7 @@ class _SellPhoneSheetState extends State<_SellPhoneSheet> {
       _SellPhoneInput(
         sellingPrice: _sellingPrice,
         buyerName: _buyerController.text.trim(),
+        paymentMethod: _paymentMethod,
       ),
     );
   }
@@ -365,7 +381,8 @@ class _SellPhoneSheetState extends State<_SellPhoneSheet> {
             const SizedBox(height: 12),
             Text(widget.phone.deviceName),
             const SizedBox(height: 8),
-            Text('Modal: ${formatRupiah(widget.phone.purchasePrice)}'),
+            if (ApiClient.isOwner)
+              Text('Modal: ${formatRupiah(widget.phone.purchasePrice)}'),
             if (widget.phone.targetOrSellingPrice != null)
               Text(
                 'Target: ${formatRupiah(widget.phone.targetOrSellingPrice!)}',
@@ -397,17 +414,30 @@ class _SellPhoneSheetState extends State<_SellPhoneSheet> {
               ),
             ),
             const SizedBox(height: 12),
-            Text(
-              _profit >= 0
-                  ? 'Laba: ${formatRupiah(_profit)}'
-                  : 'Rugi: ${formatRupiah(_profit.abs())}',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: _profit >= 0
-                    ? _PhoneDetailPageState._successColor
-                    : _PhoneDetailPageState._dangerColor,
-                fontWeight: FontWeight.w900,
-              ),
+            DropdownButtonFormField<String>(
+              initialValue: _paymentMethod,
+              decoration: const InputDecoration(labelText: 'Metode pembayaran'),
+              items: const [
+                DropdownMenuItem(value: 'cash', child: Text('Tunai')),
+                DropdownMenuItem(value: 'transfer', child: Text('Transfer')),
+                DropdownMenuItem(value: 'qris', child: Text('QRIS')),
+              ],
+              onChanged: (value) =>
+                  setState(() => _paymentMethod = value ?? 'cash'),
             ),
+            const SizedBox(height: 12),
+            if (ApiClient.isOwner)
+              Text(
+                _profit >= 0
+                    ? 'Laba: ${formatRupiah(_profit)}'
+                    : 'Rugi: ${formatRupiah(_profit.abs())}',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: _profit >= 0
+                      ? _PhoneDetailPageState._successColor
+                      : _PhoneDetailPageState._dangerColor,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
@@ -430,10 +460,15 @@ class _SellPhoneSheetState extends State<_SellPhoneSheet> {
 }
 
 class _SellPhoneInput {
-  const _SellPhoneInput({required this.sellingPrice, required this.buyerName});
+  const _SellPhoneInput({
+    required this.sellingPrice,
+    required this.buyerName,
+    required this.paymentMethod,
+  });
 
   final int sellingPrice;
   final String buyerName;
+  final String paymentMethod;
 }
 
 class _InfoRow extends StatelessWidget {
@@ -569,6 +604,27 @@ class _ErrorState extends StatelessWidget {
             label: const Text('Coba Lagi'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReceiptActionCard extends StatelessWidget {
+  const _ReceiptActionCard({required this.onPreview});
+
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: 'Struk Penjualan HP',
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: onPreview,
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: const Text('Preview / Bagikan PDF'),
+        ),
       ),
     );
   }

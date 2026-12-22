@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/phone_repository.dart';
 import 'phone_direct_sale_page.dart';
@@ -326,6 +327,7 @@ class _PhoneCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cardColor = AppCardColors.forKey(phone.deviceName);
     final priceLabel = phone.isSold ? 'Harga Jual' : 'Harga Jual';
     final priceValue = phone.targetOrSellingPrice == null
         ? '-'
@@ -340,7 +342,7 @@ class _PhoneCard extends StatelessWidget {
         : 'Potensi Rugi';
 
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -356,14 +358,12 @@ class _PhoneCard extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: _PhonesPageState._primaryColor.withValues(
-                        alpha: 0.10,
-                      ),
+                      color: cardColor.withValues(alpha: 0.30),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.phone_android_outlined,
-                      color: _PhonesPageState._primaryColor,
+                      color: AppCardColors.ink,
                       size: 21,
                     ),
                   ),
@@ -415,26 +415,28 @@ class _PhoneCard extends StatelessWidget {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Expanded(
-                    child: _MetricBlock(
-                      label: 'Modal',
-                      value: formatRupiah(phone.purchasePrice),
+                  if (ApiClient.isOwner)
+                    Expanded(
+                      child: _MetricBlock(
+                        label: 'Modal',
+                        value: formatRupiah(phone.purchasePrice),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
+                  if (ApiClient.isOwner) const SizedBox(width: 10),
                   Expanded(
                     child: _MetricBlock(label: priceLabel, value: priceValue),
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              _MetricBlock(
-                label: resultLabel,
-                value: result == null ? '-' : formatRupiah(result.abs()),
-                valueColor: result == null || result >= 0
-                    ? _PhonesPageState._successColor
-                    : _PhonesPageState._dangerColor,
-              ),
+              if (ApiClient.isOwner)
+                _MetricBlock(
+                  label: resultLabel,
+                  value: result == null ? '-' : formatRupiah(result.abs()),
+                  valueColor: result == null || result >= 0
+                      ? _PhonesPageState._successColor
+                      : _PhonesPageState._dangerColor,
+                ),
               const SizedBox(height: 10),
               Text(
                 formatShortDateTime(

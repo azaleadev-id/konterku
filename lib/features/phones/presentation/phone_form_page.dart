@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/phone_repository.dart';
 
@@ -165,20 +166,21 @@ class _PhoneFormPageState extends State<PhoneFormPage> {
                         validator: _required,
                       ),
                       const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _purchaseController,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        decoration: const InputDecoration(
-                          labelText: 'Harga Beli',
-                          prefixText: 'Rp ',
-                          prefixIcon: Icon(Icons.shopping_bag_outlined),
+                      if (ApiClient.isOwner)
+                        TextFormField(
+                          controller: _purchaseController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Harga Beli',
+                            prefixText: 'Rp ',
+                            prefixIcon: Icon(Icons.shopping_bag_outlined),
+                          ),
+                          validator: _positiveNumber,
                         ),
-                        validator: _positiveNumber,
-                      ),
-                      const SizedBox(height: 14),
+                      if (ApiClient.isOwner) const SizedBox(height: 14),
                       TextFormField(
                         controller: _targetController,
                         keyboardType: TextInputType.number,
@@ -284,12 +286,14 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentColor = AppCardColors.forKey(title);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: accentColor.withValues(alpha: 0.20),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),

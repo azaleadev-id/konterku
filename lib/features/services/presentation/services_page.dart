@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/service_repository.dart';
 import 'service_detail_page.dart';
@@ -199,8 +200,11 @@ class _ServiceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cardColor =
+        AppCardColors.accents[service.deviceName.hashCode.abs() %
+            AppCardColors.accents.length];
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -216,14 +220,12 @@ class _ServiceCard extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: _ServicesPageState._primaryColor.withValues(
-                        alpha: 0.10,
-                      ),
+                      color: cardColor.withValues(alpha: 0.30),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.build_outlined,
-                      color: _ServicesPageState._primaryColor,
+                      color: AppCardColors.ink,
                       size: 21,
                     ),
                   ),

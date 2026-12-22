@@ -14,6 +14,27 @@ class ApiClient {
       'Chrome/154.0.0.0 Safari/537.36';
 
   static String? _testCookie;
+  static String? _bearerToken;
+  static String? _userRole;
+  static String? _userId;
+  static String? _ownerId;
+
+  static bool get isOwner => _userRole == 'owner';
+  static String? get currentUserId => _userId;
+  static String? get currentOwnerId => _ownerId;
+
+  static void setBearerToken(
+    String? token, {
+    String? role,
+    String? userId,
+    String? ownerId,
+  }) {
+    final normalized = token?.trim();
+    _bearerToken = normalized == null || normalized.isEmpty ? null : normalized;
+    _userRole = _bearerToken == null ? null : role ?? _userRole;
+    _userId = _bearerToken == null ? null : userId ?? _userId;
+    _ownerId = _bearerToken == null ? null : ownerId ?? _ownerId;
+  }
 
   static final Dio instance = Dio(
     BaseOptions(
@@ -32,12 +53,12 @@ class ApiClient {
 
   static Future<Map<String, dynamic>> getJson(
     String path, {
-    bool requiresApiKey = true,
+    bool requiresAuth = true,
   }) async {
     return _requestJson(
       path,
       method: 'GET',
-      requiresApiKey: requiresApiKey,
+      requiresAuth: requiresAuth,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -46,14 +67,14 @@ class ApiClient {
   static Future<Map<String, dynamic>> postJson(
     String path, {
     Object? data,
-    bool requiresApiKey = true,
+    bool requiresAuth = true,
   }) async {
     await _ensureChallengeCookie();
     return _requestJson(
       path,
       method: 'POST',
       data: data,
-      requiresApiKey: requiresApiKey,
+      requiresAuth: requiresAuth,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -62,14 +83,14 @@ class ApiClient {
   static Future<Map<String, dynamic>> putJson(
     String path, {
     Object? data,
-    bool requiresApiKey = true,
+    bool requiresAuth = true,
   }) async {
     await _ensureChallengeCookie();
     return _requestJson(
       path,
       method: 'PUT',
       data: data,
-      requiresApiKey: requiresApiKey,
+      requiresAuth: requiresAuth,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -78,14 +99,14 @@ class ApiClient {
   static Future<Map<String, dynamic>> patchJson(
     String path, {
     Object? data,
-    bool requiresApiKey = true,
+    bool requiresAuth = true,
   }) async {
     await _ensureChallengeCookie();
     return _requestJson(
       path,
       method: 'PATCH',
       data: data,
-      requiresApiKey: requiresApiKey,
+      requiresAuth: requiresAuth,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -93,13 +114,15 @@ class ApiClient {
 
   static Future<Map<String, dynamic>> deleteJson(
     String path, {
-    bool requiresApiKey = true,
+    Object? data,
+    bool requiresAuth = true,
   }) async {
     await _ensureChallengeCookie();
     return _requestJson(
       path,
       method: 'DELETE',
-      requiresApiKey: requiresApiKey,
+      data: data,
+      requiresAuth: requiresAuth,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -114,7 +137,7 @@ class ApiClient {
     await _requestJson(
       '/',
       method: 'GET',
-      requiresApiKey: false,
+      requiresAuth: false,
       challengeRetries: 0,
       forceChallengeParameter: false,
     );
@@ -124,22 +147,26 @@ class ApiClient {
     String path, {
     required String method,
     Object? data,
-    required bool requiresApiKey,
+    required bool requiresAuth,
     required int challengeRetries,
     required bool forceChallengeParameter,
   }) async {
-    final response = await instance.request<String>(
-      path,
-      data: data,
-      queryParameters: forceChallengeParameter ? {'i': '1'} : null,
-      options: Options(
-        method: method,
-        headers: _headers(
-          requiresApiKey: requiresApiKey,
-          hasBody: data != null,
+    late final Response<String> response;
+    try {
+      response = await instance.request<String>(
+        path,
+        data: data,
+        queryParameters: forceChallengeParameter ? {'i': '1'} : null,
+        options: Options(
+          method: method,
+          headers: _headers(requiresAuth: requiresAuth, hasBody: data != null),
         ),
-      ),
-    );
+      );
+    } on DioException catch (error) {
+      throw ApiNetworkException(
+        'Koneksi ke server gagal${error.message == null ? '.' : ': ${error.message}'}',
+      );
+    }
 
     final statusCode = response.statusCode ?? 0;
     final body = response.data ?? '';
@@ -162,7 +189,7 @@ class ApiClient {
         path,
         method: method,
         data: data,
-        requiresApiKey: requiresApiKey,
+        requiresAuth: requiresAuth,
         challengeRetries: challengeRetries + 1,
         forceChallengeParameter: challengeRetries == 0,
       );
@@ -178,6 +205,7 @@ class ApiClient {
     if (statusCode < 200 || statusCode >= 300) {
       throw ApiException(
         decoded['message']?.toString() ?? 'HTTP error $statusCode.',
+        statusCode: statusCode,
       );
     }
 
@@ -193,7 +221,7 @@ class ApiClient {
   }
 
   static Map<String, String> _headers({
-    required bool requiresApiKey,
+    required bool requiresAuth,
     required bool hasBody,
   }) {
     final headers = <String, String>{
@@ -205,8 +233,12 @@ class ApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
-    if (requiresApiKey) {
-      headers['X-API-Key'] = AppConfig.apiKey;
+    if (requiresAuth) {
+      final token = _bearerToken;
+      if (token == null) {
+        throw const ApiException('Silakan masuk untuk melanjutkan.');
+      }
+      headers['Authorization'] = 'Bearer $token';
     }
 
     final cookie = _testCookie;
@@ -258,10 +290,15 @@ class ApiClient {
 }
 
 class ApiException implements Exception {
-  const ApiException(this.message);
+  const ApiException(this.message, {this.statusCode});
 
   final String message;
+  final int? statusCode;
 
   @override
   String toString() => message;
+}
+
+class ApiNetworkException extends ApiException {
+  const ApiNetworkException(super.message);
 }

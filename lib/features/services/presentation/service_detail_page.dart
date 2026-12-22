@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/formatters.dart';
+import '../../receipts/presentation/service_receipt_preview_page.dart';
 import '../data/service_repository.dart';
 
 class ServiceDetailPage extends StatefulWidget {
@@ -98,16 +99,17 @@ class _ServiceDetailPageState extends State<ServiceDetailPage> {
   }
 
   Future<void> _openPaymentSheet(ServiceJob service) async {
-    final amount = await showModalBottomSheet<int>(
+    final payment = await showModalBottomSheet<(int, String)>(
       context: context,
       isScrollControlled: true,
       builder: (context) =>
           _PaymentAmountSheet(remainingPayment: service.remainingPayment),
     );
 
-    if (amount == null) {
+    if (payment == null) {
       return;
     }
+    final amount = payment.$1;
     if (amount <= 0) {
       _showError('Nominal pembayaran harus lebih dari nol.');
       return;
@@ -125,6 +127,7 @@ class _ServiceDetailPageState extends State<ServiceDetailPage> {
         id: widget.serviceId,
         amount: amount,
         settlement: amount == service.remainingPayment,
+        paymentMethod: payment.$2,
       );
       if (!mounted) {
         return;
@@ -151,6 +154,17 @@ class _ServiceDetailPageState extends State<ServiceDetailPage> {
     }
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openReceipt(ServiceDetail detail) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => ServiceReceiptPreviewPage(detail: detail),
+      ),
+    );
+    if (mounted) {
+      await _loadDetail();
+    }
   }
 
   @override
@@ -202,6 +216,8 @@ class _ServiceDetailPageState extends State<ServiceDetailPage> {
                   isMutating: _isMutating,
                   onAddPayment: () => _openPaymentSheet(detail.service),
                 ),
+                const SizedBox(height: 16),
+                _ReceiptActionCard(onPreview: () => _openReceipt(detail)),
               ],
             ],
           ),
@@ -228,6 +244,13 @@ class _ServiceInfoCard extends StatelessWidget {
           if (service.customerName.isNotEmpty) ...[
             const SizedBox(height: 12),
             _InfoRow(label: 'Pelanggan', value: service.customerName),
+          ],
+          if (service.customerWhatsapp.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _InfoRow(
+              label: 'Nomor HP Pelanggan',
+              value: service.customerWhatsapp,
+            ),
           ],
           const SizedBox(height: 12),
           _InfoRow(
@@ -330,6 +353,9 @@ class _PaymentCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final service = detail.service;
+    final stockedSparepartCost = detail.items
+        .where((item) => item.isSparepart)
+        .fold(0, (total, item) => total + item.lineCost);
     return _SectionCard(
       title: 'Pembayaran',
       child: Column(
@@ -339,10 +365,50 @@ class _PaymentCard extends StatelessWidget {
             value: formatRupiah(service.servicePrice),
           ),
           const SizedBox(height: 12),
-          _InfoRow(
+          if (ApiClient.isOwner)
+            _InfoRow(
+              label: 'Modal Sparepart',
+              value: formatRupiah(service.partsCost + stockedSparepartCost),
+            ),
+          if (ApiClient.isOwner) const SizedBox(height: 12),
+          if (ApiClient.isOwner) _InfoRow(
             label: 'Ongkir Sparepart',
             value: formatRupiah(service.deliveryCost),
           ),
+          if (detail.items.isNotEmpty) ...[
+            const Divider(height: 28),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Barang dan Sparepart Tambahan',
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ...detail.items.map(
+              (item) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: ApiClient.isOwner || !item.isSparepart
+                    ? _InfoRow(
+                        label: '${item.productName} x${item.quantity}',
+                        value: item.isSparepart
+                            ? 'Modal ${formatRupiah(item.lineCost)}'
+                            : formatRupiah(item.lineTotal),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ],
+          if (ApiClient.isOwner) const SizedBox(height: 12),
+          if (ApiClient.isOwner)
+            _InfoRow(
+              label: 'Laba Bersih Transaksi',
+              value: formatRupiah(service.profit),
+              valueColor: service.profit >= 0
+                  ? _ServiceDetailPageState._successColor
+                  : _ServiceDetailPageState._dangerColor,
+            ),
           const SizedBox(height: 12),
           _InfoRow(
             label: 'Total Tagihan',
@@ -423,6 +489,7 @@ class _PaymentAmountSheetState extends State<_PaymentAmountSheet> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _controller;
   bool _isSubmitting = false;
+  String _paymentMethod = 'cash';
 
   @override
   void initState() {
@@ -449,7 +516,8 @@ class _PaymentAmountSheetState extends State<_PaymentAmountSheet> {
     setState(() {
       _isSubmitting = true;
     });
-    Navigator.of(context).pop(parseIntValue(_controller.text));
+    Navigator.of(context)
+        .pop((parseIntValue(_controller.text), _paymentMethod));
   }
 
   @override
@@ -474,6 +542,19 @@ class _PaymentAmountSheetState extends State<_PaymentAmountSheet> {
             ),
             const SizedBox(height: 12),
             Text('Sisa: ${formatRupiah(widget.remainingPayment)}'),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _paymentMethod,
+              decoration: const InputDecoration(labelText: 'Metode pembayaran'),
+              items: const [
+                DropdownMenuItem(value: 'cash', child: Text('Tunai')),
+                DropdownMenuItem(value: 'transfer', child: Text('Transfer')),
+                DropdownMenuItem(value: 'qris', child: Text('QRIS')),
+              ],
+              onChanged: _isSubmitting
+                  ? null
+                  : (value) => setState(() => _paymentMethod = value ?? 'cash'),
+            ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _controller,
@@ -717,6 +798,27 @@ class _ErrorState extends StatelessWidget {
             label: const Text('Coba Lagi'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReceiptActionCard extends StatelessWidget {
+  const _ReceiptActionCard({required this.onPreview});
+
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: 'Struk Servis',
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: onPreview,
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: const Text('Preview / Bagikan PDF'),
+        ),
       ),
     );
   }

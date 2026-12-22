@@ -2,6 +2,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/utils/formatters.dart';
 import '../../expenses/data/expense_repository.dart';
 import '../../phones/data/phone_repository.dart';
+import '../../sales/data/sale_api_repository.dart';
 import '../../services/data/service_repository.dart';
 
 class HistoryRepository {
@@ -10,6 +11,19 @@ class HistoryRepository {
   static const _serviceRepository = ServiceRepository();
   static const _phoneRepository = PhoneRepository();
   static const _expenseRepository = ExpenseRepository();
+  static const _saleRepository = SaleApiRepository();
+
+  Future<void> deleteHistoryItem(HistoryItem item, {String? reason}) {
+    return switch (item.type) {
+      HistoryType.sale => _saleRepository.deleteSale(item.id, reason: reason),
+      HistoryType.service => _serviceRepository.deleteService(item.id),
+      HistoryType.phone =>
+        item.isPhoneSale
+            ? _phoneRepository.cancelSale(item.id)
+            : _phoneRepository.deletePhone(item.id),
+      HistoryType.expense => _expenseRepository.deleteExpense(item.id),
+    };
+  }
 
   Future<List<HistoryItem>> fetchHistoryItems() async {
     final results = await Future.wait([
@@ -79,6 +93,10 @@ enum HistoryCategory {
   voucher('Voucher'),
   pulsa('Pulsa'),
   dataPackage('Paket Data'),
+  dana('Isi Dana'),
+  transfer('Transfer'),
+  cashWithdrawal('Tarik Tunai'),
+  tokenElectricity('Token Listrik'),
   expense('Pengeluaran');
 
   const HistoryCategory(this.label);
@@ -101,6 +119,7 @@ class HistoryItem {
     required this.service,
     required this.phone,
     required this.expense,
+    this.isPhoneSale = false,
   });
 
   final HistoryType type;
@@ -116,6 +135,7 @@ class HistoryItem {
   final ServiceJob? service;
   final PhoneStockItem? phone;
   final ExpenseItem? expense;
+  final bool isPhoneSale;
 
   factory HistoryItem.sale(SaleSummary sale) {
     final category = sale.category;
@@ -128,7 +148,9 @@ class HistoryItem {
       reference: sale.transactionNumber,
       date: sale.soldAt,
       amount: sale.total,
-      status: 'Untung ${formatRupiah(sale.profit)}',
+      status: ApiClient.isOwner
+          ? 'Untung ${formatRupiah(sale.profit)}'
+          : '${sale.itemCount} item',
       sale: sale,
       service: null,
       phone: null,
@@ -194,6 +216,7 @@ class HistoryItem {
       service: null,
       phone: phone,
       expense: null,
+      isPhoneSale: true,
     );
   }
 
@@ -249,6 +272,10 @@ class SaleSummary {
     required this.total,
     required this.totalCost,
     required this.profit,
+    required this.paymentMethod,
+    required this.paidAmount,
+    required this.changeAmount,
+    required this.notes,
     required this.itemCount,
     required this.itemNames,
     required this.itemCategories,
@@ -260,6 +287,10 @@ class SaleSummary {
   final int total;
   final int totalCost;
   final int profit;
+  final String paymentMethod;
+  final int paidAmount;
+  final int changeAmount;
+  final String notes;
   final int itemCount;
   final String itemNames;
   final String itemCategories;
@@ -272,6 +303,10 @@ class SaleSummary {
       total: parseMoney(json['total_amount']),
       totalCost: parseMoney(json['total_cost']),
       profit: parseMoney(json['total_profit']),
+      paymentMethod: json['payment_method']?.toString() ?? '',
+      paidAmount: parseMoney(json['paid_amount']),
+      changeAmount: parseMoney(json['change_amount']),
+      notes: json['notes']?.toString() ?? '',
       itemCount: parseIntValue(json['item_count']),
       itemNames: json['item_names']?.toString() ?? '',
       itemCategories: json['item_categories']?.toString() ?? '',
@@ -295,6 +330,18 @@ class SaleSummary {
     }
     if (names.any((name) => name.startsWith('paket data '))) {
       return HistoryCategory.dataPackage;
+    }
+    if (names.any((name) => name.startsWith('isi saldo dana '))) {
+      return HistoryCategory.dana;
+    }
+    if (names.any((name) => name.startsWith('transfer '))) {
+      return HistoryCategory.transfer;
+    }
+    if (names.any((name) => name.startsWith('tarik tunai '))) {
+      return HistoryCategory.cashWithdrawal;
+    }
+    if (names.any((name) => name.startsWith('token listrik '))) {
+      return HistoryCategory.tokenElectricity;
     }
     if (categories.any((category) => category == 'voucher')) {
       return HistoryCategory.voucher;

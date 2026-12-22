@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
+import '../../products/data/product.dart';
+import '../../products/data/product_api_repository.dart';
 import '../data/service_repository.dart';
+import 'service_item_picker_sheet.dart';
 
 class ServiceFormPage extends StatefulWidget {
   const ServiceFormPage({super.key});
@@ -19,23 +24,46 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
   static const _mutedColor = Color(0xFF6B7280);
 
   final _repository = const ServiceRepository();
+  final _productRepository = const ProductApiRepository();
+  final _serviceId = const Uuid().v4();
   final _formKey = GlobalKey<FormState>();
   final _deviceController = TextEditingController();
+  final _deviceFocusNode = FocusNode();
   final _workController = TextEditingController();
   final _priceController = TextEditingController();
+  final _partsCostController = TextEditingController(text: '0');
   final _deliveryController = TextEditingController(text: '0');
   final _customerController = TextEditingController();
+  final _customerPhoneController = TextEditingController();
   final _downPaymentController = TextEditingController();
+  final _warrantyValueController = TextEditingController(text: '24');
 
   List<ServicePreset> _presets = [];
+  List<Product> _availableSpareparts = [];
+  List<ServiceItemDraft> _selectedSparepartItems = [];
   ServiceInitialPayment _initialPayment = ServiceInitialPayment.unpaid;
+  String _initialPaymentMethod = 'cash';
+  String _warrantyUnit = 'hour';
   bool _hasWarranty = false;
   bool _isSaving = false;
+  bool _isLoadingSpareparts = false;
 
   int get _servicePrice => parseIntValue(_priceController.text);
+  int get _partsCost => parseIntValue(_partsCostController.text);
   int get _deliveryCost => parseIntValue(_deliveryController.text);
   int get _downPayment => parseIntValue(_downPaymentController.text);
-  int get _invoiceTotal => _servicePrice + _deliveryCost;
+  int get _invoiceTotal => _servicePrice;
+  int get _selectedSparepartQuantity =>
+      _selectedSparepartItems.fold(0, (total, item) => total + item.quantity);
+  int get _selectedSparepartCost {
+    final costById = {
+      for (final product in _availableSpareparts) product.id: product.costPrice,
+    };
+    return _selectedSparepartItems.fold(
+      0,
+      (total, item) => total + (costById[item.productId] ?? 0) * item.quantity,
+    );
+  }
 
   @override
   void initState() {
@@ -46,32 +74,102 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
   @override
   void dispose() {
     _deviceController.dispose();
+    _deviceFocusNode.dispose();
     _workController.dispose();
     _priceController.dispose();
+    _partsCostController.dispose();
     _deliveryController.dispose();
     _customerController.dispose();
+    _customerPhoneController.dispose();
     _downPaymentController.dispose();
+    _warrantyValueController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadPresets() async {
-    final query = '${_deviceController.text} ${_workController.text}'.trim();
+  Future<void> _openSparepartPicker() async {
+    if (_isSaving || _isLoadingSpareparts) {
+      return;
+    }
+
+    setState(() {
+      _isLoadingSpareparts = true;
+    });
     try {
-      final presets = await _repository.fetchPresets(search: query);
+      final products = await _productRepository.fetchProducts(activeOnly: true);
+      final spareparts = products
+          .where(
+            (product) => product.category.trim().toLowerCase() == 'sparepart',
+          )
+          .toList();
+      if (!mounted) {
+        return;
+      }
+      if (spareparts.isEmpty) {
+        _showError('Belum ada sparepart aktif di stok.');
+        return;
+      }
+
+      setState(() {
+        _availableSpareparts = spareparts;
+        _isLoadingSpareparts = false;
+      });
+      final initialQuantities = {
+        for (final item in _selectedSparepartItems)
+          item.productId: item.quantity,
+      };
+      final selectedItems = await showModalBottomSheet<List<ServiceItemDraft>>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => ServiceItemPickerSheet(
+          products: spareparts,
+          initialQuantities: initialQuantities,
+          allowEmptySelection: true,
+        ),
+      );
+      if (!mounted || selectedItems == null) {
+        return;
+      }
+      setState(() {
+        _selectedSparepartItems = selectedItems;
+      });
+    } on ApiException catch (error) {
+      _showError(error.message);
+    } catch (error) {
+      _showError('Gagal memuat sparepart: $error');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingSpareparts = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadPresets() async {
+    try {
+      final presets = await _repository.fetchPresets();
       if (!mounted) {
         return;
       }
       setState(() {
         _presets = presets;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) {
         return;
       }
-      setState(() {
-        _presets = [];
-      });
+      _showError('Gagal memuat daftar model tersimpan: $error');
     }
+  }
+
+  List<String> get _deviceOptions {
+    final seen = <String>{};
+    return [
+      for (final preset in _presets)
+        if (preset.deviceName.trim().isNotEmpty &&
+            seen.add(preset.deviceName.trim().toLowerCase()))
+          preset.deviceName.trim(),
+    ];
   }
 
   ServicePreset? get _matchingPreset {
@@ -104,14 +202,22 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
 
     try {
       await _repository.createService(
+        id: _serviceId,
         deviceName: _deviceController.text.trim(),
         serviceName: _workController.text.trim(),
         servicePrice: _servicePrice,
+        partsCost: ApiClient.isOwner ? _partsCost : 0,
         deliveryCost: _deliveryCost,
         customerName: _customerController.text.trim(),
-        hasWarranty: _hasWarranty,
+        customerWhatsapp: _customerPhoneController.text.trim(),
+        warrantyValue: _hasWarranty
+            ? parseIntValue(_warrantyValueController.text)
+            : null,
+        warrantyUnit: _hasWarranty ? _warrantyUnit : null,
         initialPayment: _initialPayment,
         downPayment: _downPayment,
+        paymentMethod: _initialPaymentMethod,
+        items: _selectedSparepartItems,
       );
       if (!mounted) {
         return;
@@ -144,6 +250,7 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
   @override
   Widget build(BuildContext context) {
     final preset = _matchingPreset;
+    final warrantyUnitLabel = _warrantyUnit == 'day' ? 'hari' : 'jam';
 
     return Scaffold(
       backgroundColor: _backgroundColor,
@@ -165,21 +272,44 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
                   title: 'Data Servis',
                   child: Column(
                     children: [
-                      TextFormField(
-                        controller: _deviceController,
-                        textInputAction: TextInputAction.next,
-                        onChanged: (_) => _loadPresets(),
-                        decoration: const InputDecoration(
-                          labelText: 'Merk & Model HP',
-                          prefixIcon: Icon(Icons.phone_android_outlined),
-                        ),
-                        validator: _required,
+                      Autocomplete<String>(
+                        textEditingController: _deviceController,
+                        focusNode: _deviceFocusNode,
+                        optionsBuilder: (value) {
+                          final query = value.text.trim().toLowerCase();
+                          if (query.isEmpty) {
+                            return const Iterable<String>.empty();
+                          }
+                          return _deviceOptions
+                              .where(
+                                (option) =>
+                                    option.toLowerCase().contains(query),
+                              )
+                              .take(8);
+                        },
+                        onSelected: (_) => setState(() {}),
+                        fieldViewBuilder:
+                            (context, controller, focusNode, onFieldSubmitted) {
+                              return TextFormField(
+                                controller: controller,
+                                focusNode: focusNode,
+                                textInputAction: TextInputAction.next,
+                                onChanged: (_) => setState(() {}),
+                                decoration: const InputDecoration(
+                                  labelText: 'Merk & Model HP',
+                                  prefixIcon: Icon(
+                                    Icons.phone_android_outlined,
+                                  ),
+                                ),
+                                validator: _required,
+                              );
+                            },
                       ),
                       const SizedBox(height: 14),
                       TextFormField(
                         controller: _workController,
                         textInputAction: TextInputAction.next,
-                        onChanged: (_) => _loadPresets(),
+                        onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
                           labelText: 'Pekerjaan',
                           prefixIcon: Icon(Icons.build_outlined),
@@ -193,6 +323,8 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
                           onUse: () {
                             setState(() {
                               _priceController.text = preset.servicePrice
+                                  .toString();
+                              _partsCostController.text = preset.partsCost
                                   .toString();
                             });
                           },
@@ -213,6 +345,52 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
                         ),
                         validator: _positiveNumber,
                       ),
+                      const SizedBox(height: 14),
+                      if (ApiClient.isOwner)
+                        TextFormField(
+                          controller: _partsCostController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: InputDecoration(
+                            labelText: 'Modal Sparepart (opsional)',
+                            prefixText: 'Rp ',
+                            prefixIcon: Icon(Icons.inventory_2_outlined),
+                            helperText: 'Input manual; pilih sparepart stok lewat ikon dropdown.',
+                            suffixIcon: IconButton(
+                              onPressed: _isSaving || _isLoadingSpareparts
+                                  ? null
+                                  : _openSparepartPicker,
+                              icon: _isLoadingSpareparts
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.arrow_drop_down_circle_outlined,
+                                    ),
+                              tooltip: 'Pilih sparepart dari stok',
+                            ),
+                          ),
+                          validator: _zeroOrPositiveNumber,
+                        ),
+                      if (ApiClient.isOwner &&
+                          _selectedSparepartItems.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '$_selectedSparepartQuantity unit dipilih · '
+                            'Modal stok ${formatRupiah(_selectedSparepartCost)}',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: _mutedColor),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       TextFormField(
                         controller: _deliveryController,
@@ -238,20 +416,90 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      SwitchListTile(
-                        value: _hasWarranty,
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Garansi'),
-                        subtitle: Text(
-                          _hasWarranty ? '1 x 24 Jam' : 'Tidak Ada',
+                      TextFormField(
+                        controller: _customerPhoneController,
+                        keyboardType: TextInputType.phone,
+                        textInputAction: TextInputAction.done,
+                        decoration: const InputDecoration(
+                          labelText: 'Nomor HP Pelanggan (opsional)',
+                          prefixIcon: Icon(Icons.phone_outlined),
                         ),
-                        secondary: const Icon(Icons.verified_user_outlined),
-                        onChanged: (value) {
-                          setState(() {
-                            _hasWarranty = value;
-                          });
-                        },
                       ),
+                      const SizedBox(height: 14),
+                      Material(
+                        color: Colors.white,
+                        child: SwitchListTile(
+                          value: _hasWarranty,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Garansi'),
+                          subtitle: Text(
+                            _hasWarranty
+                                ? '${_warrantyValueController.text} $warrantyUnitLabel'
+                                : 'Tidak Ada',
+                          ),
+                          secondary: const Icon(Icons.verified_user_outlined),
+                          onChanged: (value) {
+                            setState(() {
+                              _hasWarranty = value;
+                            });
+                          },
+                        ),
+                      ),
+                      if (_hasWarranty) ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _warrantyValueController,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                ],
+                                onChanged: (_) => setState(() {}),
+                                decoration: const InputDecoration(
+                                  labelText: 'Durasi Garansi',
+                                  prefixIcon: Icon(Icons.timelapse_outlined),
+                                ),
+                                validator: (value) {
+                                  if (parseIntValue(value) <= 0) {
+                                    return 'Durasi harus lebih dari 0';
+                                  }
+                                  return null;
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _warrantyUnit,
+                                decoration: const InputDecoration(
+                                  labelText: 'Satuan',
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'hour',
+                                    child: Text('Jam'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'day',
+                                    child: Text('Hari'),
+                                  ),
+                                ],
+                                onChanged: (value) {
+                                  if (value == null) {
+                                    return;
+                                  }
+                                  setState(() {
+                                    _warrantyUnit = value;
+                                  });
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -307,6 +555,33 @@ class _ServiceFormPageState extends State<ServiceFormPage> {
                             }
                             return null;
                           },
+                        ),
+                      ],
+                      if (_initialPayment != ServiceInitialPayment.unpaid) ...[
+                        const SizedBox(height: 14),
+                        DropdownButtonFormField<String>(
+                          initialValue: _initialPaymentMethod,
+                          decoration: const InputDecoration(
+                            labelText: 'Metode pembayaran',
+                            prefixIcon: Icon(Icons.payment_outlined),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'cash',
+                              child: Text('Tunai'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'transfer',
+                              child: Text('Transfer'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'qris',
+                              child: Text('QRIS'),
+                            ),
+                          ],
+                          onChanged: (value) => setState(
+                            () => _initialPaymentMethod = value ?? 'cash',
+                          ),
                         ),
                       ],
                       const SizedBox(height: 14),
@@ -386,7 +661,8 @@ class _PresetSuggestion extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              'Harga sebelumnya ${formatRupiah(preset.servicePrice)}',
+              'Biaya sebelumnya ${formatRupiah(preset.servicePrice)}'
+              '${ApiClient.isOwner ? ' - modal ${formatRupiah(preset.partsCost)}' : ''}',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: _ServiceFormPageState._textColor,
                 fontWeight: FontWeight.w700,
@@ -439,12 +715,14 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentColor = AppCardColors.forKey(title);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: accentColor.withValues(alpha: 0.20),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),

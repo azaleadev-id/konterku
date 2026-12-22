@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/expense_repository.dart';
 
@@ -14,7 +15,6 @@ class ExpensesPage extends StatefulWidget {
 
 class _ExpensesPageState extends State<ExpensesPage> {
   static const _backgroundColor = Color(0xFFF6F7FB);
-  static const _primaryColor = Color(0xFF2563EB);
   static const _dangerColor = Color(0xFFDC2626);
   static const _textColor = Color(0xFF111827);
   static const _mutedColor = Color(0xFF6B7280);
@@ -493,8 +493,9 @@ class _ExpenseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cardColor = AppCardColors.forKey(expense.name);
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -507,14 +508,12 @@ class _ExpenseCard extends StatelessWidget {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: _ExpensesPageState._primaryColor.withValues(
-                      alpha: 0.10,
-                    ),
+                    color: cardColor.withValues(alpha: 0.30),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.payments_outlined,
-                    color: _ExpensesPageState._primaryColor,
+                    color: AppCardColors.ink,
                     size: 21,
                   ),
                 ),

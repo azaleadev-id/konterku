@@ -40,8 +40,17 @@ DateTime parseBackendDateTime(Object? value) {
     return DateTime.fromMillisecondsSinceEpoch(0);
   }
 
-  return DateTime.tryParse(text.replaceFirst(' ', 'T')) ??
-      DateTime.fromMillisecondsSinceEpoch(0);
+  final normalized = text.replaceFirst(' ', 'T');
+  final hasTimeZone = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(normalized);
+  final parsed = DateTime.tryParse(hasTimeZone ? normalized : '${normalized}Z');
+  return parsed?.toLocal() ?? DateTime.fromMillisecondsSinceEpoch(0);
+}
+
+String formatBackendUtcDateTime(DateTime value) {
+  final utc = value.toUtc();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
+      '${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}';
 }
 
 int parseMoney(Object? value) {

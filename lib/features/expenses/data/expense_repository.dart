@@ -116,10 +116,7 @@ class ExpenseRepository {
   }
 
   String _backendDate(DateTime date) {
-    final utc = date.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-        '${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}';
+    return formatBackendUtcDateTime(date);
   }
 }
 

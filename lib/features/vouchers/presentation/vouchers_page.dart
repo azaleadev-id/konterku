@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../../sales/presentation/sales_scanner_page.dart';
 import '../data/voucher_repository.dart';
@@ -25,12 +26,13 @@ class _VouchersPageState extends State<VouchersPage> {
   final _searchController = TextEditingController();
 
   List<VoucherItem> _vouchers = [];
+  List<VoucherGroup> _voucherGroups = [];
   String? _error;
   bool _isLoading = true;
 
-  List<VoucherItem> get _filteredVouchers {
+  List<VoucherGroup> get _filteredVoucherGroups {
     final query = _searchController.text;
-    return _vouchers.where((voucher) => voucher.matchesQuery(query)).toList();
+    return _voucherGroups.where((group) => group.matchesQuery(query)).toList();
   }
 
   @override
@@ -57,6 +59,7 @@ class _VouchersPageState extends State<VouchersPage> {
       }
       setState(() {
         _vouchers = vouchers;
+        _voucherGroups = groupVoucherItems(vouchers);
         _isLoading = false;
       });
     } on ApiException catch (error) {
@@ -74,6 +77,7 @@ class _VouchersPageState extends State<VouchersPage> {
       }
       setState(() {
         _vouchers = vouchers;
+        _voucherGroups = groupVoucherItems(vouchers);
         _error = null;
         _isLoading = false;
       });
@@ -94,9 +98,28 @@ class _VouchersPageState extends State<VouchersPage> {
     });
   }
 
+  void _showError(String message) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _openAddForm() async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(builder: (context) => const VoucherFormPage()),
+    );
+    if (changed == true) {
+      await _loadVouchers();
+    }
+  }
+
+  Future<void> _openEditForm(VoucherItem voucher) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (context) => VoucherFormPage(voucher: voucher),
+      ),
     );
     if (changed == true) {
       await _loadVouchers();
@@ -111,6 +134,51 @@ class _VouchersPageState extends State<VouchersPage> {
     );
     if (changed == true) {
       await _loadVouchers();
+    }
+  }
+
+  Future<void> _confirmDelete(VoucherItem voucher) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Hapus voucher ini?'),
+        content: Text(
+          '${voucher.displayName}\nBarcode: ${voucher.code}\n'
+          'Stok: ${voucher.stock}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _dangerColor,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true) {
+      return;
+    }
+
+    try {
+      await _repository.deleteVoucher(voucher);
+      await _loadVouchers();
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Voucher berhasil dihapus')));
+    } on ApiException catch (error) {
+      _showError(error.message);
+    } catch (error) {
+      _showError('Gagal menghapus voucher: $error');
     }
   }
 
@@ -143,7 +211,7 @@ class _VouchersPageState extends State<VouchersPage> {
 
   @override
   Widget build(BuildContext context) {
-    final vouchers = _filteredVouchers;
+    final vouchers = _filteredVoucherGroups;
 
     return Scaffold(
       backgroundColor: _backgroundColor,
@@ -198,11 +266,13 @@ class _VouchersPageState extends State<VouchersPage> {
                 const _EmptyState(message: 'Belum ada stok voucher')
               else
                 ...vouchers.map(
-                  (voucher) => Padding(
+                  (group) => Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _VoucherCard(
-                      voucher: voucher,
-                      onSell: () => _openSellForm(voucher),
+                      group: group,
+                      onSell: _openSellForm,
+                      onEdit: _openEditForm,
+                      onDelete: _confirmDelete,
                     ),
                   ),
                 ),
@@ -215,7 +285,9 @@ class _VouchersPageState extends State<VouchersPage> {
 }
 
 class VoucherFormPage extends StatefulWidget {
-  const VoucherFormPage({super.key});
+  const VoucherFormPage({super.key, this.voucher});
+
+  final VoucherItem? voucher;
 
   @override
   State<VoucherFormPage> createState() => _VoucherFormPageState();
@@ -240,7 +312,25 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
   final _costController = TextEditingController();
   final _priceController = TextEditingController();
   final _quantityController = TextEditingController(text: '1');
+  final _reasonController = TextEditingController();
+  final List<VoucherSerialDraft> _barcodes = [];
   bool _isSaving = false;
+
+  bool get _isEditing => widget.voucher != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final voucher = widget.voucher;
+    if (voucher != null) {
+      _providerController.text = voucher.provider;
+      _nameController.text = voucher.name;
+      _packageController.text = voucher.packageName;
+      _codeController.text = voucher.code;
+      _costController.text = voucher.costPrice.toString();
+      _priceController.text = voucher.sellingPrice.toString();
+    }
+  }
 
   @override
   void dispose() {
@@ -251,6 +341,7 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
     _costController.dispose();
     _priceController.dispose();
     _quantityController.dispose();
+    _reasonController.dispose();
     super.dispose();
   }
 
@@ -261,12 +352,39 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
     if (!mounted || code == null) {
       return;
     }
+    if (_isEditing) {
+      setState(() {
+        _codeController.text = code;
+      });
+    } else {
+      _addBarcode(code);
+    }
+  }
+
+  void _addBarcode(String value) {
+    if (_isEditing) {
+      return;
+    }
+    final barcode = value.trim();
+    if (barcode.isEmpty) {
+      return;
+    }
+    if (_barcodes.any(
+      (existing) => existing.barcode.toLowerCase() == barcode.toLowerCase(),
+    )) {
+      _showError('Barcode ini sudah ditambahkan.');
+      return;
+    }
     setState(() {
-      _codeController.text = code.trim();
+      _barcodes.add(_repository.createSerialDraft(barcode));
+      _codeController.clear();
     });
   }
 
   Future<void> _save() async {
+    if (!_isEditing && _codeController.text.trim().isNotEmpty) {
+      _addBarcode(_codeController.text);
+    }
     if (_isSaving || !(_formKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -274,21 +392,64 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
       _isSaving = true;
     });
     try {
-      await _repository.createVoucher(
+      final values = (
         provider: _providerController.text.trim(),
-        voucherName: _nameController.text.trim(),
-        packageName: _packageController.text.trim(),
-        code: _codeController.text.trim(),
-        costPrice: parseIntValue(_costController.text),
-        sellingPrice: parseIntValue(_priceController.text),
-        quantity: parseIntValue(_quantityController.text),
+        name: _nameController.text.trim(),
+        package: _packageController.text.trim(),
+        cost: parseIntValue(_costController.text),
+        selling: parseIntValue(_priceController.text),
       );
+      final voucher = widget.voucher;
+      late final VoucherSaveResult result;
+      if (voucher != null) {
+        result = await _repository.updateVoucher(
+          voucher: voucher,
+          provider: values.provider,
+          voucherName: values.name,
+          packageName: values.package,
+          code: _codeController.text.trim(),
+          costPrice: values.cost,
+          sellingPrice: values.selling,
+          reason: ApiClient.isOwner ? null : _reasonController.text.trim(),
+        );
+      } else if (_barcodes.isNotEmpty) {
+        result = await _repository.createVoucherBatch(
+          provider: values.provider,
+          voucherName: values.name,
+          packageName: values.package,
+          costPrice: values.cost,
+          sellingPrice: values.selling,
+          barcodes: List.of(_barcodes),
+          reason: ApiClient.isOwner ? null : _reasonController.text.trim(),
+        );
+      } else {
+        result = await _repository.createVoucher(
+          provider: values.provider,
+          voucherName: values.name,
+          packageName: values.package,
+          code: '',
+          costPrice: values.cost,
+          sellingPrice: values.selling,
+          quantity: parseIntValue(_quantityController.text),
+          reason: ApiClient.isOwner ? null : _reasonController.text.trim(),
+        );
+      }
       if (!mounted) {
         return;
       }
-      Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Voucher tersimpan')));
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop(!result.pendingApproval);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            result.pendingApproval
+                ? 'Pengajuan voucher dikirim ke owner.'
+                : _isEditing
+                ? 'Voucher berhasil diperbarui'
+                : 'Voucher tersimpan',
+          ),
+        ),
+      );
     } on ApiException catch (error) {
       _showError(error.message);
     } catch (error) {
@@ -315,7 +476,7 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
     return Scaffold(
       backgroundColor: _VouchersPageState._backgroundColor,
       appBar: AppBar(
-        title: const Text('Tambah Voucher'),
+        title: Text(_isEditing ? 'Edit Voucher' : 'Tambah Voucher'),
         centerTitle: false,
         backgroundColor: _VouchersPageState._backgroundColor,
         foregroundColor: _VouchersPageState._textColor,
@@ -375,38 +536,100 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
                     validator: _required,
                   ),
                   const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _codeController,
-                    textInputAction: TextInputAction.next,
-                    decoration: InputDecoration(
-                      labelText: 'Kode / Serial',
-                      prefixIcon: const Icon(Icons.qr_code_2_outlined),
-                      suffixIcon: IconButton(
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _codeController,
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: _addBarcode,
+                          decoration: const InputDecoration(
+                            labelText: 'Barcode / Serial',
+                            prefixIcon: Icon(Icons.qr_code_2_outlined),
+                          ),
+                        ),
+                      ),
+                      IconButton(
                         onPressed: _scanCode,
                         icon: const Icon(Icons.qr_code_scanner_outlined),
-                        tooltip: 'Scan kode voucher',
+                        tooltip: 'Scan barcode voucher',
+                      ),
+                      if (!_isEditing)
+                        IconButton(
+                          onPressed: () => _addBarcode(_codeController.text),
+                          icon: const Icon(Icons.add_circle_outline),
+                          tooltip: 'Tambah barcode',
+                        ),
+                    ],
+                  ),
+                  if (!_isEditing && _barcodes.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '${_barcodes.length} barcode dipindai; stok dihitung otomatis.',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
-                  ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final serial in _barcodes)
+                          InputChip(
+                            label: Text(serial.barcode),
+                            onDeleted: _isSaving
+                                ? null
+                                : () =>
+                                      setState(() => _barcodes.remove(serial)),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 14),
-                  _NumberField(
-                    controller: _costController,
-                    label: 'Modal',
-                    icon: Icons.shopping_bag_outlined,
-                  ),
-                  const SizedBox(height: 14),
+                  if (ApiClient.isOwner)
+                    _NumberField(
+                      controller: _costController,
+                      label: 'Modal',
+                      icon: Icons.shopping_bag_outlined,
+                    ),
+                  if (ApiClient.isOwner) const SizedBox(height: 14),
                   _NumberField(
                     controller: _priceController,
                     label: 'Harga Jual',
                     icon: Icons.sell_outlined,
                   ),
                   const SizedBox(height: 14),
-                  _NumberField(
-                    controller: _quantityController,
-                    label: 'Jumlah',
-                    icon: Icons.inventory_2_outlined,
-                    prefixText: null,
-                  ),
+                  if (!_isEditing && _barcodes.isEmpty)
+                    _NumberField(
+                      controller: _quantityController,
+                      label: 'Jumlah stok tanpa barcode',
+                      icon: Icons.inventory_2_outlined,
+                      prefixText: null,
+                    ),
+                  if (!ApiClient.isOwner) ...[
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _reasonController,
+                      maxLength: 500,
+                      minLines: 2,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        labelText: 'Alasan pengajuan',
+                        prefixIcon: Icon(Icons.edit_note_outlined),
+                      ),
+                      validator: (value) {
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Alasan pengajuan wajib diisi.';
+                        }
+                        if (value.length > 500) {
+                          return 'Maksimal 500 karakter.';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
@@ -420,7 +643,13 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.save_outlined),
-                      label: Text(_isSaving ? 'Menyimpan...' : 'Simpan'),
+                      label: Text(
+                        _isSaving
+                            ? 'Menyimpan...'
+                            : _isEditing
+                            ? 'Simpan Perubahan'
+                            : 'Simpan',
+                      ),
                     ),
                   ),
                 ],
@@ -648,7 +877,7 @@ class _VoucherSalePageState extends State<VoucherSalePage> {
                           return DropdownMenuItem(
                             value: item.id,
                             child: Text(
-                              '${item.displayName} (${item.stock})',
+                              '${item.displayName} · ${item.code.isEmpty ? 'Tanpa barcode' : item.code}',
                               overflow: TextOverflow.ellipsis,
                             ),
                           );
@@ -680,17 +909,18 @@ class _VoucherSalePageState extends State<VoucherSalePage> {
                         onChanged: (_) => setState(() {}),
                       ),
                       const SizedBox(height: 14),
-                      if (voucher != null)
+                      if (ApiClient.isOwner && voucher != null)
                         _InfoLine(
                           label: 'Modal Satuan',
                           value: formatRupiah(voucher.costPrice),
                         ),
                       const SizedBox(height: 10),
-                      _InfoLine(
-                        label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
-                        value: formatRupiah(_profit.abs()),
-                        valueColor: profitColor,
-                      ),
+                      if (ApiClient.isOwner)
+                        _InfoLine(
+                          label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
+                          value: formatRupiah(_profit.abs()),
+                          valueColor: profitColor,
+                        ),
                       const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
@@ -784,105 +1014,125 @@ class _ActionGrid extends StatelessWidget {
 }
 
 class _VoucherCard extends StatelessWidget {
-  const _VoucherCard({required this.voucher, required this.onSell});
+  const _VoucherCard({
+    required this.group,
+    required this.onSell,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
-  final VoucherItem voucher;
-  final VoidCallback onSell;
+  final VoucherGroup group;
+  final ValueChanged<VoucherItem> onSell;
+  final ValueChanged<VoucherItem> onEdit;
+  final ValueChanged<VoucherItem> onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final stockColor = voucher.stock <= 0
+    final stockColor = group.stock <= 0
         ? _VouchersPageState._dangerColor
-        : voucher.stock <= 3
+        : group.stock <= 3
         ? const Color(0xFFF97316)
         : _VouchersPageState._successColor;
+    final cardColor = AppCardColors.forKey(group.displayName);
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: Theme(
+        data: Theme.of(context).copyWith(
+          dividerColor: Colors.transparent,
+          splashColor: Colors.transparent,
+        ),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          title: Row(
+            children: [
+              const Icon(
+                Icons.confirmation_number_outlined,
+                color: AppCardColors.ink,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  group.displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: _VouchersPageState._textColor,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Text(
+                '${group.stock} stok',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: stockColor, fontWeight: FontWeight.w900),
+              ),
+            ],
+          ),
+          subtitle: Text('${group.items.length} barcode dalam jenis ini'),
           children: [
             Row(
               children: [
-                const Icon(
-                  Icons.confirmation_number_outlined,
-                  color: _VouchersPageState._primaryColor,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    voucher.displayName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: _VouchersPageState._textColor,
-                      fontWeight: FontWeight.w800,
+                if (ApiClient.isOwner)
+                  Expanded(
+                    child: _MetricBlock(
+                      label: 'Modal',
+                      value: formatRupiah(group.costPrice),
                     ),
                   ),
-                ),
-                Text(
-                  'Stok ${voucher.stock}',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: stockColor,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ],
-            ),
-            if (voucher.code.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                voucher.code,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: _VouchersPageState._mutedColor,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _MetricBlock(
-                    label: 'Modal',
-                    value: formatRupiah(voucher.costPrice),
-                  ),
-                ),
-                const SizedBox(width: 10),
+                if (ApiClient.isOwner) const SizedBox(width: 10),
                 Expanded(
                   child: _MetricBlock(
                     label: 'Harga Jual',
-                    value: formatRupiah(voucher.sellingPrice),
+                    value: formatRupiah(group.sellingPrice),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: _MetricBlock(
-                    label: 'Untung / pcs',
-                    value: formatRupiah(voucher.profitPerUnit),
-                    valueColor: voucher.profitPerUnit >= 0
-                        ? _VouchersPageState._successColor
-                        : _VouchersPageState._dangerColor,
-                  ),
+            const SizedBox(height: 8),
+            for (final voucher in group.items)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  voucher.code.isEmpty
+                      ? 'Stok tanpa barcode'
+                      : 'Barcode: ${voucher.code}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: voucher.stock <= 0 ? null : onSell,
-                    icon: const Icon(Icons.sell_outlined),
-                    label: const Text('Jual'),
-                  ),
+                subtitle: Text(
+                  voucher.stock > 0
+                      ? 'Tersedia: ${voucher.stock}'
+                      : 'Habis atau sudah terjual',
                 ),
-              ],
-            ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      onPressed: () => onEdit(voucher),
+                      icon: const Icon(Icons.edit_outlined),
+                      tooltip: 'Edit voucher ini',
+                    ),
+                    IconButton(
+                      onPressed: voucher.stock > 0
+                          ? () => onSell(voucher)
+                          : null,
+                      icon: const Icon(Icons.sell_outlined),
+                      tooltip: 'Jual voucher ini',
+                    ),
+                    IconButton(
+                      onPressed: voucher.stock > 0
+                          ? () => onDelete(voucher)
+                          : null,
+                      icon: const Icon(Icons.delete_outline),
+                      color: _VouchersPageState._dangerColor,
+                      tooltip: 'Hapus voucher ini',
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -963,15 +1213,10 @@ class _InfoLine extends StatelessWidget {
 }
 
 class _MetricBlock extends StatelessWidget {
-  const _MetricBlock({
-    required this.label,
-    required this.value,
-    this.valueColor = _VouchersPageState._textColor,
-  });
+  const _MetricBlock({required this.label, required this.value});
 
   final String label;
   final String value;
-  final Color valueColor;
 
   @override
   Widget build(BuildContext context) {
@@ -997,8 +1242,10 @@ class _MetricBlock extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: Text(
               value,
-              style: Theme.of(context).textTheme.titleSmall
-                  ?.copyWith(color: valueColor, fontWeight: FontWeight.w900),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                color: _VouchersPageState._textColor,
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
         ],

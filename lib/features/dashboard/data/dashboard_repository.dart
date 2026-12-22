@@ -4,13 +4,42 @@ import '../../../core/utils/formatters.dart';
 class DashboardRepository {
   const DashboardRepository();
 
-  Future<DashboardSnapshot> fetchDashboard() async {
-    final response = await ApiClient.getJson('/api/dashboard');
+  Future<List<DashboardLowStockProduct>> fetchLowStock() async {
+    final response = await ApiClient.getJson('/api/stock/low');
+    final data = response['data'];
+    final products = data is Map<String, dynamic> ? data['products'] : null;
+    if (products is! List) {
+      throw const ApiException('Response stok menipis tidak valid.');
+    }
+    return products
+        .whereType<Map<String, dynamic>>()
+        .map(DashboardLowStockProduct.fromJson)
+        .toList();
+  }
+
+  Future<DashboardSnapshot> fetchDashboard({
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    final response = await ApiClient.getJson(
+      '/api/dashboard${_rangeQuery(from: from, to: to)}',
+    );
     final data = response['data'];
     if (data is! Map<String, dynamic>) {
       throw const ApiException('Response dashboard tidak valid.');
     }
     return DashboardSnapshot.fromJson(data);
+  }
+
+  String _rangeQuery({DateTime? from, DateTime? to}) {
+    final now = DateTime.now();
+    final start = from ?? DateTime(now.year, now.month, now.day);
+    final end = to ?? DateTime(now.year, now.month, now.day, 23, 59, 59);
+    final encodedFrom = Uri.encodeQueryComponent(
+      formatBackendUtcDateTime(start),
+    );
+    final encodedTo = Uri.encodeQueryComponent(formatBackendUtcDateTime(end));
+    return '?from=$encodedFrom&to=$encodedTo';
   }
 }
 

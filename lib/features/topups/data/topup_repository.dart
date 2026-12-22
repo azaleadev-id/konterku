@@ -2,7 +2,11 @@ import '../../sales/data/sale_api_repository.dart';
 
 enum TopupType {
   pulsa('Pulsa'),
-  dataPackage('Paket Data');
+  dataPackage('Paket Data'),
+  dana('Isi Saldo DANA'),
+  transfer('Transfer'),
+  cashWithdrawal('Tarik Tunai'),
+  tokenElectricity('Token Listrik');
 
   const TopupType(this.label);
 
@@ -23,6 +27,7 @@ class TopupRepository {
     required int costPrice,
     required int sellingPrice,
     String? notes,
+    String? tokenNumber,
   }) {
     final cleanPhone = phoneNumber.trim();
     final cleanProvider = provider.trim();
@@ -32,12 +37,34 @@ class TopupRepository {
       TopupType.pulsa => 'Pulsa $cleanProvider $cleanItem - $cleanPhone',
       TopupType.dataPackage =>
         'Paket Data $cleanProvider $cleanItem - $cleanPhone',
+      TopupType.dana => 'Isi Saldo DANA $cleanItem - $cleanPhone',
+      TopupType.transfer => 'Transfer $cleanProvider $cleanItem - $cleanPhone',
+      TopupType.cashWithdrawal =>
+        'Tarik Tunai $cleanProvider $cleanItem - $cleanPhone',
+      TopupType.tokenElectricity =>
+        'Token Listrik PLN $cleanItem - $cleanPhone',
     };
     final detailNotes = [
       'Jenis: ${type.label}',
-      'Nomor: $cleanPhone',
-      'Provider: $cleanProvider',
-      type == TopupType.pulsa ? 'Nominal: $cleanItem' : 'Paket: $cleanItem',
+      switch (type) {
+        TopupType.dana => 'Nomor/akun DANA: $cleanPhone',
+        TopupType.transfer => 'Tujuan transfer: $cleanPhone',
+        TopupType.cashWithdrawal => 'Sumber tarik tunai: $cleanPhone',
+        TopupType.tokenElectricity => 'ID Pelanggan/No. Meter: $cleanPhone',
+        _ => 'Nomor: $cleanPhone',
+      },
+      if (type == TopupType.pulsa ||
+          type == TopupType.dataPackage ||
+          type == TopupType.tokenElectricity ||
+          type == TopupType.transfer ||
+          type == TopupType.cashWithdrawal)
+        'Provider: $cleanProvider',
+      if (type == TopupType.dataPackage) 'Paket: $cleanItem',
+      if (type != TopupType.dataPackage) 'Nominal: $cleanItem',
+      if (type == TopupType.tokenElectricity &&
+          tokenNumber != null &&
+          tokenNumber.trim().isNotEmpty)
+        'Nomor Token: ${tokenNumber.trim()}',
       if (cleanNotes.isNotEmpty) 'Catatan: $cleanNotes',
     ].join('; ');
 

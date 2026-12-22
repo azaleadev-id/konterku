@@ -53,17 +53,51 @@ class ServiceRepository {
     return ServiceDetail.fromJson(data);
   }
 
+  Future<void> deleteService(String id) async {
+    await ApiClient.deleteJson('/api/services/$id');
+  }
+
+  Future<ServiceDetail> addItems({
+    required String serviceId,
+    required List<ServiceItemDraft> items,
+  }) async {
+    final response = await ApiClient.postJson(
+      '/api/services/$serviceId/items',
+      data: {
+        'items': [
+          for (final item in items)
+            {
+              'id': item.id,
+              'product_id': item.productId,
+              'quantity': item.quantity,
+            },
+        ],
+      },
+    );
+    final data = response['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const ApiException('Response tambah barang servis tidak valid.');
+    }
+    return ServiceDetail.fromJson(data);
+  }
+
   Future<ServiceDetail> createService({
+    String? id,
     required String deviceName,
     required String serviceName,
     required int servicePrice,
+    required int partsCost,
     required int deliveryCost,
     required String customerName,
-    required bool hasWarranty,
+    String customerWhatsapp = '',
+    required int? warrantyValue,
+    required String? warrantyUnit,
     required ServiceInitialPayment initialPayment,
     required int downPayment,
+    String paymentMethod = 'cash',
+    List<ServiceItemDraft> items = const [],
   }) async {
-    final total = servicePrice + deliveryCost;
+    final total = servicePrice;
     final initialAmount = switch (initialPayment) {
       ServiceInitialPayment.unpaid => 0,
       ServiceInitialPayment.downPayment => downPayment,
@@ -78,19 +112,33 @@ class ServiceRepository {
     final response = await ApiClient.postJson(
       '/api/services',
       data: {
-        'id': _uuid.v4(),
+        'id': id ?? _uuid.v4(),
         'device_name': deviceName,
         'service_name': serviceName,
         'service_price': servicePrice,
-        'parts_cost': 0,
+        if (ApiClient.isOwner) 'parts_cost': partsCost,
         'delivery_cost': deliveryCost,
         if (customerName.trim().isNotEmpty)
           'customer_name': customerName.trim(),
+        if (customerWhatsapp.trim().isNotEmpty)
+          'customer_whatsapp': customerWhatsapp.trim(),
         'service_status': 'in',
-        if (hasWarranty) ...{'warranty_value': 24, 'warranty_unit': 'hour'},
+        if (warrantyValue != null) ...{
+          'warranty_value': warrantyValue,
+          'warranty_unit': warrantyUnit,
+        },
         'initial_payment': initialAmount,
-        if (initialAmount > 0) 'payment_method': 'cash',
+        if (initialAmount > 0) 'payment_method': paymentMethod,
         if (initialAmount > 0) 'payment_type': paymentType,
+        if (items.isNotEmpty)
+          'items': [
+            for (final item in items)
+              {
+                'id': item.id,
+                'product_id': item.productId,
+                'quantity': item.quantity,
+              },
+          ],
       },
     );
 
@@ -120,13 +168,14 @@ class ServiceRepository {
     required String id,
     required int amount,
     required bool settlement,
+    required String paymentMethod,
   }) async {
     final response = await ApiClient.postJson(
       '/api/services/$id/payments',
       data: {
         'id': _uuid.v4(),
         'amount': amount,
-        'payment_method': 'cash',
+        'payment_method': paymentMethod,
         'payment_type': settlement ? 'settlement' : 'down_payment',
       },
     );
@@ -195,7 +244,11 @@ class ServiceJob {
     required this.deviceName,
     required this.serviceName,
     required this.customerName,
+    this.customerWhatsapp = '',
     required this.servicePrice,
+    this.partsCost = 0,
+    this.itemsTotal = 0,
+    this.itemsProfit = 0,
     required this.deliveryCost,
     required this.totalPaid,
     required this.remainingPayment,
@@ -213,7 +266,11 @@ class ServiceJob {
   final String deviceName;
   final String serviceName;
   final String customerName;
+  final String customerWhatsapp;
   final int servicePrice;
+  final int partsCost;
+  final int itemsTotal;
+  final int itemsProfit;
   final int deliveryCost;
   final int totalPaid;
   final int remainingPayment;
@@ -225,7 +282,8 @@ class ServiceJob {
   final DateTime? warrantyStartedAt;
   final DateTime? warrantyEndsAt;
 
-  int get invoiceTotal => servicePrice + deliveryCost;
+  int get invoiceTotal => servicePrice + itemsTotal;
+  int get profit => servicePrice - partsCost - deliveryCost + itemsProfit;
   bool get isActive => status != ServiceStatus.completed;
   String get warrantyLabel {
     if (warrantyValue == null || warrantyUnit == null) {
@@ -240,6 +298,22 @@ class ServiceJob {
   bool get hasWarranty => warrantyValue != null && warrantyUnit != null;
 
   factory ServiceJob.fromJson(Map<String, dynamic> json) {
+    final servicePrice = parseMoney(
+      json['service_price'] ?? json['service_cost'],
+    );
+    final itemsTotal = parseMoney(json['items_total']);
+    final itemsProfit = parseMoney(json['items_profit']);
+    final totalPaid = parseMoney(json['total_paid'] ?? json['paid']);
+    final invoiceTotal = servicePrice + itemsTotal;
+    final remainingPayment = invoiceTotal > totalPaid
+        ? invoiceTotal - totalPaid
+        : 0;
+    final paymentStatus = totalPaid <= 0
+        ? ServicePaymentStatus.unpaid
+        : remainingPayment == 0
+        ? ServicePaymentStatus.paid
+        : ServicePaymentStatus.downPayment;
+
     return ServiceJob(
       id: json['id']?.toString() ?? '',
       serviceNumber: json['service_number']?.toString() ?? '',
@@ -252,14 +326,16 @@ class ServiceJob {
               ?.toString() ??
           '',
       customerName: json['customer_name']?.toString() ?? '',
-      servicePrice: parseMoney(json['service_price'] ?? json['service_cost']),
+      customerWhatsapp: json['customer_whatsapp']?.toString() ?? '',
+      servicePrice: servicePrice,
+      partsCost: parseMoney(json['parts_cost']),
+      itemsTotal: itemsTotal,
+      itemsProfit: itemsProfit,
       deliveryCost: parseMoney(json['delivery_cost'] ?? json['shipping_cost']),
-      totalPaid: parseMoney(json['total_paid'] ?? json['paid']),
-      remainingPayment: parseMoney(
-        json['remaining_payment'] ?? json['remaining'],
-      ),
+      totalPaid: totalPaid,
+      remainingPayment: remainingPayment,
       status: ServiceStatus.fromApi(json['service_status']),
-      paymentStatus: ServicePaymentStatus.fromApi(json['payment_status']),
+      paymentStatus: paymentStatus,
       receivedAt: parseBackendDateTime(
         json['received_at'] ?? json['created_at'],
       ),
@@ -289,10 +365,18 @@ class ServiceJob {
 }
 
 class ServiceDetail {
-  const ServiceDetail({required this.service, required this.payments});
+  const ServiceDetail({
+    required this.service,
+    required this.payments,
+    this.items = const [],
+  });
 
   final ServiceJob service;
   final List<ServicePayment> payments;
+  final List<ServiceLineItem> items;
+
+  List<ServiceLineItem> get customerReceiptItems =>
+      items.where((item) => !item.isSparepart).toList();
 
   factory ServiceDetail.fromJson(Map<String, dynamic> json) {
     final service = json['service'];
@@ -303,12 +387,77 @@ class ServiceDetail {
     if (payments is! List) {
       throw const ApiException('Data pembayaran servis tidak valid.');
     }
+    final items = json['items'];
+    if (items != null && items is! List) {
+      throw const ApiException('Data barang servis tidak valid.');
+    }
     return ServiceDetail(
       service: ServiceJob.fromJson(service),
       payments: payments
           .whereType<Map<String, dynamic>>()
           .map(ServicePayment.fromJson)
           .toList(),
+      items:
+          (items as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(ServiceLineItem.fromJson)
+              .toList() ??
+          const [],
+    );
+  }
+}
+
+class ServiceItemDraft {
+  const ServiceItemDraft({
+    required this.id,
+    required this.productId,
+    required this.quantity,
+  });
+
+  final String id;
+  final String productId;
+  final int quantity;
+}
+
+class ServiceLineItem {
+  const ServiceLineItem({
+    required this.id,
+    required this.productId,
+    required this.productName,
+    this.productCategory = '',
+    required this.quantity,
+    required this.unitCost,
+    required this.unitPrice,
+    required this.lineCost,
+    required this.lineTotal,
+    required this.lineProfit,
+  });
+
+  final String id;
+  final String productId;
+  final String productName;
+  final String productCategory;
+  final int quantity;
+  final int unitCost;
+  final int unitPrice;
+  final int lineCost;
+  final int lineTotal;
+  final int lineProfit;
+
+  bool get isSparepart => productCategory.trim().toLowerCase() == 'sparepart';
+
+  factory ServiceLineItem.fromJson(Map<String, dynamic> json) {
+    return ServiceLineItem(
+      id: json['id']?.toString() ?? '',
+      productId: json['product_id']?.toString() ?? '',
+      productName: json['product_name']?.toString() ?? '',
+      productCategory: json['product_category']?.toString() ?? '',
+      quantity: parseIntValue(json['quantity']),
+      unitCost: parseMoney(json['unit_cost']),
+      unitPrice: parseMoney(json['unit_price']),
+      lineCost: parseMoney(json['line_cost']),
+      lineTotal: parseMoney(json['line_total']),
+      lineProfit: parseMoney(json['line_profit']),
     );
   }
 }
@@ -352,17 +501,20 @@ class ServicePreset {
     required this.deviceName,
     required this.serviceName,
     required this.servicePrice,
+    required this.partsCost,
   });
 
   final String deviceName;
   final String serviceName;
   final int servicePrice;
+  final int partsCost;
 
   factory ServicePreset.fromJson(Map<String, dynamic> json) {
     return ServicePreset(
       deviceName: json['device_name']?.toString() ?? '',
       serviceName: json['service_name']?.toString() ?? '',
       servicePrice: parseMoney(json['service_price']),
+      partsCost: parseMoney(json['parts_cost']),
     );
   }
 }

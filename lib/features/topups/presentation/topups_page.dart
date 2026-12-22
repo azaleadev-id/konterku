@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/topup_repository.dart';
 
@@ -9,7 +10,6 @@ class TopupsPage extends StatelessWidget {
   const TopupsPage({super.key});
 
   static const _backgroundColor = Color(0xFFF6F7FB);
-  static const _primaryColor = Color(0xFF2563EB);
   static const _successColor = Color(0xFF16A34A);
   static const _dangerColor = Color(0xFFDC2626);
   static const _textColor = Color(0xFF111827);
@@ -26,7 +26,7 @@ class TopupsPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: _backgroundColor,
       appBar: AppBar(
-        title: const Text('Pulsa & Paket Data'),
+        title: const Text('Layanan Top Up'),
         centerTitle: false,
         backgroundColor: _backgroundColor,
         foregroundColor: _textColor,
@@ -48,6 +48,27 @@ class TopupsPage extends StatelessWidget {
               subtitle: 'Paket internet langsung tanpa stok',
               icon: Icons.data_usage_outlined,
               onTap: () => _openForm(context, TopupType.dataPackage),
+            ),
+            const SizedBox(height: 12),
+            _ActionCard(
+              title: 'Transfer',
+              subtitle: 'Transfer manual ke bank atau dompet digital',
+              icon: Icons.account_balance_wallet_outlined,
+              onTap: () => _openForm(context, TopupType.transfer),
+            ),
+            const SizedBox(height: 12),
+            _ActionCard(
+              title: 'Tarik Tunai',
+              subtitle: 'Catat penarikan tunai dari bank atau dompet digital',
+              icon: Icons.atm_outlined,
+              onTap: () => _openForm(context, TopupType.cashWithdrawal),
+            ),
+            const SizedBox(height: 12),
+            _ActionCard(
+              title: 'Beli Token Listrik',
+              subtitle: 'Catat token PLN dengan ID pelanggan dan nominal',
+              icon: Icons.electric_bolt_outlined,
+              onTap: () => _openForm(context, TopupType.tokenElectricity),
             ),
             const SizedBox(height: 16),
             const _SectionCard(
@@ -101,6 +122,7 @@ class _TopupFormPageState extends State<TopupFormPage> {
   final _phoneController = TextEditingController();
   final _providerController = TextEditingController();
   final _itemController = TextEditingController();
+  final _tokenNumberController = TextEditingController();
   final _costController = TextEditingController();
   final _priceController = TextEditingController();
   final _notesController = TextEditingController();
@@ -112,10 +134,26 @@ class _TopupFormPageState extends State<TopupFormPage> {
   int get _profit => _sellingPrice - _costPrice;
 
   bool get _isPulsa => widget.type == TopupType.pulsa;
+  bool get _isDana => widget.type == TopupType.dana;
+  bool get _isTransfer => widget.type == TopupType.transfer;
+  bool get _isCashWithdrawal => widget.type == TopupType.cashWithdrawal;
+  bool get _isElectricityToken => widget.type == TopupType.tokenElectricity;
+  bool get _isNominal =>
+      _isPulsa ||
+      _isDana ||
+      _isTransfer ||
+      _isCashWithdrawal ||
+      _isElectricityToken;
 
   @override
   void initState() {
     super.initState();
+    if (_isDana || _isElectricityToken) {
+      _providerController.text = _isDana ? 'DANA' : 'PLN';
+    }
+    if (_isTransfer || _isCashWithdrawal) {
+      _providerController.text = 'Bank';
+    }
     _phoneController.addListener(_detectProvider);
   }
 
@@ -125,6 +163,7 @@ class _TopupFormPageState extends State<TopupFormPage> {
     _phoneController.dispose();
     _providerController.dispose();
     _itemController.dispose();
+    _tokenNumberController.dispose();
     _costController.dispose();
     _priceController.dispose();
     _notesController.dispose();
@@ -132,7 +171,7 @@ class _TopupFormPageState extends State<TopupFormPage> {
   }
 
   void _detectProvider() {
-    if (_providerEditedManually) {
+    if (_providerEditedManually || _isDana || _isElectricityToken) {
       return;
     }
     final detected = _providerFromPhone(_phoneController.text);
@@ -204,11 +243,18 @@ class _TopupFormPageState extends State<TopupFormPage> {
       final result = await _repository.createTransaction(
         type: widget.type,
         phoneNumber: _phoneController.text,
-        provider: _providerController.text,
+        provider: _isDana
+            ? 'DANA'
+            : _isTransfer || _isCashWithdrawal
+            ? _providerController.text
+            : _isElectricityToken
+            ? 'PLN'
+            : _providerController.text,
         itemName: _itemController.text,
         costPrice: _costPrice,
         sellingPrice: _sellingPrice,
         notes: _notesController.text,
+        tokenNumber: _isElectricityToken ? _tokenNumberController.text : null,
       );
       if (!mounted) {
         return;
@@ -245,13 +291,33 @@ class _TopupFormPageState extends State<TopupFormPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               _ConfirmLine(label: 'Jenis', value: widget.type.label),
-              _ConfirmLine(label: 'Nomor', value: _phoneController.text.trim()),
               _ConfirmLine(
-                label: 'Provider',
-                value: _providerController.text.trim(),
+                label: _isDana
+                    ? 'Nomor/akun DANA'
+                    : _isElectricityToken
+                    ? 'ID Pelanggan/No. Meter'
+                    : 'Nomor',
+                value: _phoneController.text.trim(),
               ),
+              if (!_isDana && !_isElectricityToken)
+                _ConfirmLine(
+                  label: 'Provider',
+                  value: _providerController.text.trim(),
+                ),
+              if (_isElectricityToken &&
+                  _tokenNumberController.text.trim().isNotEmpty)
+                _ConfirmLine(
+                  label: 'Nomor Token',
+                  value: _tokenNumberController.text.trim(),
+                ),
               _ConfirmLine(
-                label: _isPulsa ? 'Nominal' : 'Paket',
+                label: _isDana
+                    ? 'Nominal top up'
+                    : _isElectricityToken
+                    ? 'Nominal Token Listrik'
+                    : _isPulsa || _isTransfer || _isCashWithdrawal
+                    ? 'Nominal'
+                    : 'Paket',
                 value: _itemController.text.trim(),
               ),
               _ConfirmLine(label: 'Modal', value: formatRupiah(_costPrice)),
@@ -259,13 +325,14 @@ class _TopupFormPageState extends State<TopupFormPage> {
                 label: 'Harga Jual',
                 value: formatRupiah(_sellingPrice),
               ),
-              _ConfirmLine(
-                label: profitLabel,
-                value: formatRupiah(_profit.abs()),
-                valueColor: _profit >= 0
-                    ? TopupsPage._successColor
-                    : TopupsPage._dangerColor,
-              ),
+              if (ApiClient.isOwner)
+                _ConfirmLine(
+                  label: profitLabel,
+                  value: formatRupiah(_profit.abs()),
+                  valueColor: _profit >= 0
+                      ? TopupsPage._successColor
+                      : TopupsPage._dangerColor,
+                ),
             ],
           ),
           actions: [
@@ -293,7 +360,17 @@ class _TopupFormPageState extends State<TopupFormPage> {
 
   @override
   Widget build(BuildContext context) {
-    final title = _isPulsa ? 'Jual Pulsa' : 'Jual Paket Data';
+    final title = _isDana
+        ? 'Isi Saldo DANA'
+        : _isTransfer
+        ? 'Transfer'
+        : _isCashWithdrawal
+        ? 'Tarik Tunai'
+        : _isElectricityToken
+        ? 'Beli Token Listrik'
+        : _isPulsa
+        ? 'Jual Pulsa'
+        : 'Jual Paket Data';
     final profitColor = _profit >= 0
         ? TopupsPage._successColor
         : TopupsPage._dangerColor;
@@ -318,66 +395,110 @@ class _TopupFormPageState extends State<TopupFormPage> {
                 children: [
                   TextFormField(
                     controller: _phoneController,
-                    keyboardType: TextInputType.phone,
+                    keyboardType: _isDana || _isTransfer || _isCashWithdrawal
+                        ? TextInputType.text
+                        : _isElectricityToken
+                        ? TextInputType.number
+                        : TextInputType.phone,
                     textInputAction: TextInputAction.next,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: 'Nomor HP Tujuan',
-                      prefixIcon: Icon(Icons.phone_iphone_outlined),
-                    ),
-                    validator: _required,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _providerController,
-                    textInputAction: TextInputAction.next,
-                    onChanged: (_) => _providerEditedManually = true,
+                    inputFormatters: _isDana || _isTransfer || _isCashWithdrawal
+                        ? null
+                        : _isElectricityToken
+                        ? [FilteringTextInputFormatter.digitsOnly]
+                        : [
+                            FilteringTextInputFormatter.allow(
+                              RegExp(r'[0-9+]'),
+                            ),
+                          ],
                     decoration: InputDecoration(
-                      labelText: 'Provider',
-                      prefixIcon: const Icon(Icons.cell_tower_outlined),
-                      suffixIcon: PopupMenuButton<String>(
-                        icon: const Icon(Icons.arrow_drop_down),
-                        onSelected: (value) {
-                          setState(() {
-                            _providerEditedManually = true;
-                            _providerController.text = value;
-                          });
-                        },
-                        itemBuilder: (context) => _providers
-                            .map(
-                              (provider) => PopupMenuItem(
-                                value: provider,
-                                child: Text(provider),
-                              ),
-                            )
-                            .toList(),
+                      labelText: _isDana
+                          ? 'Nomor / Akun DANA Tujuan'
+                          : _isTransfer
+                          ? 'Nomor rekening / akun tujuan'
+                          : _isCashWithdrawal
+                          ? 'Nomor rekening / sumber dana'
+                          : _isElectricityToken
+                          ? 'ID Pelanggan / No. Meter'
+                          : 'Nomor HP Tujuan',
+                      prefixIcon: Icon(
+                        _isElectricityToken
+                            ? Icons.electric_bolt_outlined
+                            : Icons.phone_iphone_outlined,
                       ),
                     ),
                     validator: _required,
                   ),
                   const SizedBox(height: 14),
+                  if (!_isDana && !_isElectricityToken) ...[
+                    TextFormField(
+                      controller: _providerController,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) => _providerEditedManually = true,
+                      decoration: InputDecoration(
+                        labelText: _isTransfer || _isCashWithdrawal
+                            ? 'Jenis sumber/tujuan'
+                            : 'Provider',
+                        prefixIcon: const Icon(Icons.cell_tower_outlined),
+                        suffixIcon: PopupMenuButton<String>(
+                          icon: const Icon(Icons.arrow_drop_down),
+                          onSelected: (value) {
+                            setState(() {
+                              _providerEditedManually = true;
+                              _providerController.text = value;
+                            });
+                          },
+                          itemBuilder: (context) =>
+                              (_isTransfer || _isCashWithdrawal
+                                      ? const [
+                                          'Bank',
+                                          'DANA',
+                                          'GoPay',
+                                          'OVO',
+                                          'ShopeePay',
+                                          'Lainnya',
+                                        ]
+                                      : _providers)
+                                  .map(
+                                    (provider) => PopupMenuItem(
+                                      value: provider,
+                                      child: Text(provider),
+                                    ),
+                                  )
+                                  .toList(),
+                        ),
+                      ),
+                      validator: _required,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   TextFormField(
                     controller: _itemController,
-                    keyboardType: _isPulsa
+                    keyboardType: _isNominal
                         ? TextInputType.number
                         : TextInputType.text,
                     textInputAction: TextInputAction.next,
-                    inputFormatters: _isPulsa
+                    inputFormatters: _isNominal
                         ? [FilteringTextInputFormatter.digitsOnly]
                         : null,
                     decoration: InputDecoration(
-                      labelText: _isPulsa ? 'Nominal Pulsa' : 'Nama Paket',
+                      labelText: _isDana
+                          ? 'Nominal Top Up'
+                          : _isElectricityToken
+                          ? 'Nominal Token Listrik'
+                          : _isPulsa
+                          ? 'Nominal Pulsa'
+                          : _isTransfer || _isCashWithdrawal
+                          ? 'Nominal'
+                          : 'Nama Paket',
                       prefixIcon: Icon(
-                        _isPulsa
+                        _isNominal
                             ? Icons.payments_outlined
                             : Icons.data_usage_outlined,
                       ),
                     ),
                     validator: _required,
                   ),
-                  if (_isPulsa) ...[
+                  if (_isNominal) ...[
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -394,6 +515,19 @@ class _TopupFormPageState extends State<TopupFormPage> {
                             },
                           );
                         }).toList(),
+                      ),
+                    ),
+                  ],
+                  if (_isElectricityToken) ...[
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _tokenNumberController,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Nomor Token (opsional)',
+                        prefixIcon: Icon(Icons.confirmation_number_outlined),
                       ),
                     ),
                   ],
@@ -423,11 +557,12 @@ class _TopupFormPageState extends State<TopupFormPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  _InfoLine(
-                    label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
-                    value: formatRupiah(_profit.abs()),
-                    valueColor: profitColor,
-                  ),
+                  if (ApiClient.isOwner)
+                    _InfoLine(
+                      label: _profit >= 0 ? 'Keuntungan' : 'Kerugian',
+                      value: formatRupiah(_profit.abs()),
+                      valueColor: profitColor,
+                    ),
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
@@ -478,8 +613,9 @@ class _ActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cardColor = AppCardColors.forKey(title);
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -492,10 +628,10 @@ class _ActionCard extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: TopupsPage._primaryColor.withValues(alpha: 0.10),
+                  color: cardColor.withValues(alpha: 0.30),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: TopupsPage._primaryColor),
+                child: Icon(icon, color: AppCardColors.ink),
               ),
               const SizedBox(width: 12),
               Expanded(

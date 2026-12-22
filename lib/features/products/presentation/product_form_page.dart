@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../sales/presentation/sales_scanner_page.dart';
 import '../data/product.dart';
 import '../data/product_api_repository.dart';
@@ -21,7 +22,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
   static const _primaryColor = Color(0xFF2563EB);
   static const _textColor = Color(0xFF111827);
   static const _mutedColor = Color(0xFF6B7280);
-  static const _categories = ['Barang', 'Pulsa', 'Paket Data', 'Voucher'];
+  static const _categories = [
+    'Barang',
+    'Kartu Perdana',
+    'Pulsa',
+    'Paket Data',
+    'Voucher',
+    'Sparepart',
+  ];
 
   final _repository = const ProductApiRepository();
   final _formKey = GlobalKey<FormState>();
@@ -30,6 +38,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
   final _costPriceController = TextEditingController();
   final _sellingPriceController = TextEditingController();
   final _stockController = TextEditingController();
+  final _reasonController = TextEditingController();
 
   late String _selectedCategory;
   var _isSaving = false;
@@ -55,10 +64,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _costPriceController.dispose();
     _sellingPriceController.dispose();
     _stockController.dispose();
+    _reasonController.dispose();
     super.dispose();
   }
 
   Future<void> _scanBarcode() async {
+    if (_isSaving) {
+      return;
+    }
     final code = await Navigator.of(context).push<String>(
       MaterialPageRoute<String>(builder: (context) => const SalesScannerPage()),
     );
@@ -73,6 +86,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
   }
 
   Future<void> _saveProduct() async {
+    if (_isSaving) {
+      return;
+    }
+
     final isValid = _formKey.currentState?.validate() ?? false;
     if (!isValid) {
       return;
@@ -87,6 +104,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
       sellingPrice: _parseNumber(_sellingPriceController.text),
       stock: _parseNumber(_stockController.text),
       category: _selectedCategory,
+      trackStock: existingProduct?.trackStock ?? true,
+      minimumStock: existingProduct?.minimumStock ?? 3,
+      qrCode: existingProduct?.qrCode,
+      isActive: existingProduct?.isActive ?? true,
     );
 
     setState(() {
@@ -95,9 +116,19 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
     try {
       if (existingProduct == null) {
-        await _repository.createProduct(product);
+        if (ApiClient.isOwner) {
+          await _repository.createProduct(product);
+        } else {
+          await _repository.requestProduct(
+            product,
+            reason: _reasonController.text.trim(),
+          );
+        }
       } else {
-        await _repository.updateProduct(product);
+        await _repository.updateProduct(
+          product,
+          reason: ApiClient.isOwner ? null : _reasonController.text.trim(),
+        );
       }
     } on ApiException catch (error) {
       if (!mounted) {
@@ -156,9 +187,12 @@ class _ProductFormPageState extends State<ProductFormPage> {
                       TextFormField(
                         controller: _nameController,
                         textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Nama Barang',
-                          prefixIcon: Icon(Icons.inventory_2_outlined),
+                          prefixIcon: const Icon(Icons.inventory_2_outlined),
+                          helperText: !ApiClient.isOwner && _isEditing
+                              ? 'Perubahan akan diajukan ke owner.'
+                              : null,
                         ),
                         validator: (value) {
                           if (value == null || value.trim().isEmpty) {
@@ -175,7 +209,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           labelText: 'Barcode / QR',
                           prefixIcon: const Icon(Icons.qr_code_2_outlined),
                           suffixIcon: IconButton(
-                            onPressed: _scanBarcode,
+                            onPressed: _isSaving ? null : _scanBarcode,
                             icon: const Icon(Icons.qr_code_scanner_outlined),
                             tooltip: 'Scan Barcode',
                           ),
@@ -207,23 +241,25 @@ class _ProductFormPageState extends State<ProductFormPage> {
                         },
                       ),
                       const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _costPriceController,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.next,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: 'Harga Modal',
-                          prefixText: 'Rp ',
-                          prefixIcon: Icon(Icons.payments_outlined),
+                      if (ApiClient.isOwner) ...[
+                        TextFormField(
+                          controller: _costPriceController,
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.next,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Harga Modal',
+                            prefixText: 'Rp ',
+                            prefixIcon: Icon(Icons.payments_outlined),
+                          ),
+                          validator: (value) =>
+                              _validateZeroOrPositive(value, 'Harga modal'),
                         ),
-                        validator: (value) =>
-                            _validateZeroOrPositive(value, 'Harga modal'),
-                      ),
-                      const SizedBox(height: 14),
+                        const SizedBox(height: 14),
+                      ],
                       TextFormField(
                         controller: _sellingPriceController,
                         keyboardType: TextInputType.number,
@@ -241,31 +277,50 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             _validateZeroOrPositive(value, 'Harga jual'),
                       ),
                       const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _stockController,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.done,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        decoration: const InputDecoration(
-                          labelText: 'Stok',
-                          prefixIcon: Icon(Icons.warehouse_outlined),
+                      if (ApiClient.isOwner)
+                        TextFormField(
+                          controller: _stockController,
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.done,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Stok awal',
+                            prefixIcon: Icon(Icons.warehouse_outlined),
+                          ),
+                          validator: (value) =>
+                              _validateZeroOrPositive(value, 'Stok'),
                         ),
-                        validator: (value) =>
-                            _validateZeroOrPositive(value, 'Stok'),
-                      ),
+                      if (!ApiClient.isOwner) ...[
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _reasonController,
+                          maxLength: 500,
+                          minLines: 2,
+                          maxLines: 4,
+                          decoration: const InputDecoration(
+                            labelText: 'Alasan perubahan wajib',
+                            prefixIcon: Icon(Icons.edit_note_outlined),
+                          ),
+                          validator: (value) =>
+                              value == null || value.trim().isEmpty
+                              ? 'Alasan perubahan wajib diisi.'
+                              : null,
+                        ),
+                      ],
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
-                _SectionCard(
-                  title: 'Ringkasan',
-                  child: _SummaryLine(
-                    label: 'Keuntungan/unit',
-                    value: formatRupiah(sellingPrice - costPrice),
+                if (ApiClient.isOwner)
+                  _SectionCard(
+                    title: 'Ringkasan',
+                    child: _SummaryLine(
+                      label: 'Keuntungan/unit',
+                      value: formatRupiah(sellingPrice - costPrice),
+                    ),
                   ),
-                ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
@@ -279,7 +334,15 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.save_outlined),
-                    label: Text(_isSaving ? 'Menyimpan...' : 'Simpan Barang'),
+                    label: Text(
+                      _isSaving
+                          ? 'Menyimpan...'
+                          : !ApiClient.isOwner && _isEditing
+                          ? 'Ajukan Perubahan'
+                          : !ApiClient.isOwner
+                          ? 'Ajukan Barang & Stok'
+                          : 'Simpan Barang',
+                    ),
                     style: FilledButton.styleFrom(
                       backgroundColor: _primaryColor,
                       foregroundColor: Colors.white,
@@ -333,12 +396,14 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentColor = AppCardColors.forKey(title);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: accentColor.withValues(alpha: 0.20),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),

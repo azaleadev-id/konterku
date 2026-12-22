@@ -30,6 +30,14 @@ class PhoneRepository {
     return _phoneFromResponse(response, 'Response detail HP tidak valid.');
   }
 
+  Future<void> deletePhone(String id) async {
+    await ApiClient.deleteJson('/api/phones/$id');
+  }
+
+  Future<void> cancelSale(String id) async {
+    await ApiClient.deleteJson('/api/phones/$id/sale');
+  }
+
   Future<PhoneStockItem> createPurchase({
     required String imei,
     required String deviceName,
@@ -45,7 +53,7 @@ class PhoneRepository {
         'id': _uuid.v4(),
         if (imei.trim().isNotEmpty) 'phone_code': imei.trim(),
         'device_name': deviceName,
-        'purchase_price': purchasePrice,
+        if (ApiClient.isOwner) 'purchase_price': purchasePrice,
         'selling_price': ?targetSellingPrice,
         if (condition.trim().isNotEmpty) 'condition_notes': condition.trim(),
         if (sellerName.trim().isNotEmpty) 'seller_name': sellerName.trim(),
@@ -70,7 +78,7 @@ class PhoneRepository {
       data: {
         'phone_code': imei.trim(),
         'device_name': deviceName,
-        'purchase_price': purchasePrice,
+        if (ApiClient.isOwner) 'purchase_price': purchasePrice,
         'selling_price': targetSellingPrice,
         'condition_notes': condition.trim(),
         'seller_name': sellerName.trim(),
@@ -84,12 +92,13 @@ class PhoneRepository {
     required String id,
     required int sellingPrice,
     required String buyerName,
+    required String paymentMethod,
   }) async {
     final response = await ApiClient.postJson(
       '/api/phones/$id/sell',
       data: {
         'selling_price': sellingPrice,
-        'payment_method': 'cash',
+        'payment_method': paymentMethod,
         if (buyerName.trim().isNotEmpty) 'source_name': buyerName.trim(),
       },
     );
@@ -104,6 +113,7 @@ class PhoneRepository {
     required String condition,
     required String buyerName,
     required String notes,
+    required String paymentMethod,
   }) async {
     final response = await ApiClient.postJson(
       '/api/phones/direct-sale',
@@ -111,9 +121,9 @@ class PhoneRepository {
         'id': _uuid.v4(),
         if (imei.trim().isNotEmpty) 'phone_code': imei.trim(),
         'device_name': deviceName.trim(),
-        'purchase_price': purchasePrice,
+        if (ApiClient.isOwner) 'purchase_price': purchasePrice,
         'selling_price': sellingPrice,
-        'payment_method': 'cash',
+        'payment_method': paymentMethod,
         if (condition.trim().isNotEmpty) 'condition_notes': condition.trim(),
         if (buyerName.trim().isNotEmpty) 'source_name': buyerName.trim(),
         if (notes.trim().isNotEmpty) 'notes': notes.trim(),

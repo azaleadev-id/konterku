@@ -80,6 +80,98 @@ class _SalesScannerPageState extends State<SalesScannerPage> {
   }
 }
 
+class SalesMultiScannerPage extends StatefulWidget {
+  const SalesMultiScannerPage({super.key});
+
+  @override
+  State<SalesMultiScannerPage> createState() => _SalesMultiScannerPageState();
+}
+
+class _SalesMultiScannerPageState extends State<SalesMultiScannerPage> {
+  final _controller = MobileScannerController(
+    detectionSpeed: DetectionSpeed.noDuplicates,
+  );
+  final List<String> _codes = [];
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleDetect(BarcodeCapture capture) {
+    final detectedCodes = capture.barcodes
+        .map((barcode) => barcode.rawValue?.trim())
+        .whereType<String>()
+        .where((code) => code.isNotEmpty)
+        .toList();
+    if (detectedCodes.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      _codes.addAll(detectedCodes);
+    });
+  }
+
+  Future<void> _finish() async {
+    await _controller.stop();
+    if (mounted) {
+      Navigator.of(context).pop(List<String>.of(_codes));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: Text('Scan Barang (${_codes.length})'),
+        foregroundColor: Colors.white,
+        backgroundColor: Colors.black,
+        surfaceTintColor: Colors.transparent,
+        actions: [
+          TextButton(
+            onPressed: _codes.isEmpty ? null : _finish,
+            child: const Text('Selesai'),
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          MobileScanner(
+            controller: _controller,
+            onDetect: _handleDetect,
+            errorBuilder: (context, error) {
+              return _ScannerError(message: error.toString());
+            },
+          ),
+          const _ScannerOverlay(),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+              color: Colors.black.withValues(alpha: 0.62),
+              child: Text(
+                _codes.isEmpty
+                    ? 'Arahkan kamera ke barcode barang. Scan berikutnya akan masuk ke keranjang.'
+                    : '${_codes.length} barang dipindai. Geser barcode dari kamera sebelum scan barang yang sama lagi.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ScannerError extends StatelessWidget {
   const _ScannerError({required this.message});
 

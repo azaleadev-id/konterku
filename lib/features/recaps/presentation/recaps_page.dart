@@ -1,13 +1,22 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:pdf/pdf.dart' as pdf;
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/widgets/date_range_filter_card.dart';
 import '../data/recap_repository.dart';
 
 enum RecapPeriodFilter {
   today('Hari Ini'),
+  yesterday('Kemarin'),
   thisWeek('Minggu Ini'),
   thisMonth('Bulan Ini'),
+  thisYear('Tahun Ini'),
+  custom('Pilih Tanggal'),
   all('Semua');
 
   const RecapPeriodFilter(this.label);
@@ -36,6 +45,8 @@ class _RecapsPageState extends State<RecapsPage> {
   String? _error;
   bool _isLoading = true;
   RecapPeriodFilter _periodFilter = RecapPeriodFilter.today;
+  DateTimeRange? _customRange;
+  bool _isExporting = false;
 
   @override
   void initState() {
@@ -105,13 +116,135 @@ class _RecapsPageState extends State<RecapsPage> {
     final today = DateTime(now.year, now.month, now.day);
     return switch (filter) {
       RecapPeriodFilter.today => (today, today),
+      RecapPeriodFilter.yesterday => (
+        today.subtract(const Duration(days: 1)),
+        today.subtract(const Duration(days: 1)),
+      ),
       RecapPeriodFilter.thisWeek => (
         today.subtract(Duration(days: now.weekday - 1)),
         today,
       ),
       RecapPeriodFilter.thisMonth => (DateTime(now.year, now.month), today),
+      RecapPeriodFilter.thisYear => (DateTime(now.year), today),
+      RecapPeriodFilter.custom => (_customRange?.start, _customRange?.end),
       RecapPeriodFilter.all => (null, null),
     };
+  }
+
+  DateTimeRange? get _displayDateRange {
+    final range = _rangeFor(_periodFilter);
+    final start = range.$1;
+    final end = range.$2;
+    if (start == null || end == null) return null;
+    return DateTimeRange(start: start, end: end);
+  }
+
+  Future<void> _selectPeriod(RecapPeriodFilter filter) async {
+    if (filter == RecapPeriodFilter.custom) {
+      final now = DateTime.now();
+      final picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(now.year, now.month, now.day),
+        initialDateRange:
+            _customRange ??
+            DateTimeRange(
+              start: DateTime(now.year, now.month, now.day),
+              end: DateTime(now.year, now.month, now.day),
+            ),
+      );
+      if (picked == null) return;
+      setState(() {
+        _customRange = picked;
+        _periodFilter = filter;
+      });
+    } else {
+      setState(() => _periodFilter = filter);
+    }
+    await _loadRecap();
+  }
+
+  Future<void> _sharePdf() async {
+    final snapshot = _snapshot;
+    if (snapshot == null || _isExporting) return;
+    setState(() => _isExporting = true);
+    try {
+      final document = pw.Document();
+      final rows = <(String, int)>[
+        ('Omzet', snapshot.summary.omzet),
+        if (ApiClient.isOwner) ('Keuntungan', snapshot.summary.grossProfit),
+        ('Pengeluaran', snapshot.summary.expenses),
+        if (ApiClient.isOwner) ('Laba Bersih', snapshot.summary.netProfit),
+      ];
+      document.addPage(
+        pw.Page(
+          pageFormat: pdf.PdfPageFormat.a4,
+          build: (context) => pw.Padding(
+            padding: const pw.EdgeInsets.all(32),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text(
+                  'Laporan Rekap Konterku',
+                  style: pw.TextStyle(
+                    fontSize: 20,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.SizedBox(height: 8),
+                pw.Text(
+                  '${_periodFilter.label} • ${snapshot.period.from} — ${snapshot.period.to}',
+                ),
+                pw.SizedBox(height: 24),
+                pw.Table(
+                  border: pw.TableBorder.all(
+                    color: const pdf.PdfColor(0.75, 0.75, 0.75),
+                  ),
+                  children: [
+                    _pdfRow('Ringkasan', 'Rupiah', bold: true),
+                    for (final row in rows)
+                      _pdfRow(row.$1, formatRupiah(row.$2)),
+                  ],
+                ),
+                pw.SizedBox(height: 24),
+                pw.Text('Dibuat ${DateTime.now().toLocal()}'),
+              ],
+            ),
+          ),
+        ),
+      );
+      final Uint8List bytes = await document.save();
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: 'rekap-${DateTime.now().millisecondsSinceEpoch}.pdf',
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Gagal membagikan PDF: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
+
+  pw.TableRow _pdfRow(String label, String value, {bool bold = false}) {
+    final style = pw.TextStyle(
+      fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+    );
+    return pw.TableRow(
+      children: [
+        pw.Padding(
+          padding: const pw.EdgeInsets.all(8),
+          child: pw.Text(label, style: style),
+        ),
+        pw.Padding(
+          padding: const pw.EdgeInsets.all(8),
+          child: pw.Text(value, style: style),
+        ),
+      ],
+    );
   }
 
   @override
@@ -128,6 +261,18 @@ class _RecapsPageState extends State<RecapsPage> {
         surfaceTintColor: Colors.transparent,
         actions: [
           IconButton(
+            onPressed: _isLoading || _snapshot == null || _isExporting
+                ? null
+                : _sharePdf,
+            icon: _isExporting
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.picture_as_pdf_outlined),
+            tooltip: 'Bagikan laporan PDF',
+          ),
+          IconButton(
             onPressed: _isLoading ? null : _loadRecap,
             icon: const Icon(Icons.sync_outlined),
             tooltip: 'Refresh rekap',
@@ -140,15 +285,13 @@ class _RecapsPageState extends State<RecapsPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              _PeriodChips(
-                selected: _periodFilter,
-                onChanged: (filter) {
-                  setState(() {
-                    _periodFilter = filter;
-                  });
-                  _loadRecap();
-                },
+              DateRangeFilterCard(
+                dateRange: _displayDateRange,
+                isCustom: _periodFilter == RecapPeriodFilter.custom,
+                onTap: () => _selectPeriod(RecapPeriodFilter.custom),
               ),
+              const SizedBox(height: 10),
+              _PeriodChips(selected: _periodFilter, onChanged: _selectPeriod),
               const SizedBox(height: 16),
               if (_isLoading)
                 const _LoadingState()
@@ -159,6 +302,9 @@ class _RecapsPageState extends State<RecapsPage> {
               else ...[
                 _SummaryGrid(summary: snapshot.summary),
                 const SizedBox(height: 16),
+                if (ApiClient.isOwner)
+                  _EmployeeSalesCard(items: snapshot.employeeSales),
+                if (ApiClient.isOwner) const SizedBox(height: 16),
                 _BreakdownCard(breakdown: snapshot.breakdown),
                 const SizedBox(height: 16),
                 _ProductDetailCard(products: snapshot.products),
@@ -186,13 +332,16 @@ class _PeriodChips extends StatelessWidget {
       child: Wrap(
         spacing: 8,
         runSpacing: 8,
-        children: RecapPeriodFilter.values.map((filter) {
-          return ChoiceChip(
-            label: Text(filter.label),
-            selected: selected == filter,
-            onSelected: (_) => onChanged(filter),
-          );
-        }).toList(),
+        children: RecapPeriodFilter.values
+            .where((filter) => filter != RecapPeriodFilter.custom)
+            .map((filter) {
+              return ChoiceChip(
+                label: Text(filter.label),
+                selected: selected == filter,
+                onSelected: (_) => onChanged(filter),
+              );
+            })
+            .toList(),
       ),
     );
   }
@@ -207,25 +356,27 @@ class _SummaryGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = [
       _SummaryItem('Omzet', formatRupiah(summary.omzet), Icons.trending_up),
-      _SummaryItem(
-        'Keuntungan',
-        formatRupiah(summary.grossProfit),
-        Icons.savings_outlined,
-      ),
+      if (ApiClient.isOwner)
+        _SummaryItem(
+          'Keuntungan',
+          formatRupiah(summary.grossProfit),
+          Icons.savings_outlined,
+        ),
       _SummaryItem(
         'Pengeluaran',
         formatRupiah(summary.expenses),
         Icons.receipt_long_outlined,
         _RecapsPageState._dangerColor,
       ),
-      _SummaryItem(
-        'Laba Bersih',
-        formatRupiah(summary.netProfit),
-        Icons.account_balance_wallet_outlined,
-        summary.netProfit >= 0
-            ? _RecapsPageState._successColor
-            : _RecapsPageState._dangerColor,
-      ),
+      if (ApiClient.isOwner)
+        _SummaryItem(
+          'Laba Bersih',
+          formatRupiah(summary.netProfit),
+          Icons.account_balance_wallet_outlined,
+          summary.netProfit >= 0
+              ? _RecapsPageState._successColor
+              : _RecapsPageState._dangerColor,
+        ),
     ];
     return GridView.builder(
       itemCount: items.length,
@@ -289,6 +440,40 @@ class _SummaryGrid extends StatelessWidget {
   }
 }
 
+class _EmployeeSalesCard extends StatelessWidget {
+  const _EmployeeSalesCard({required this.items});
+
+  final List<RecapEmployeeSale> items;
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) {
+      return const _SectionCard(
+        title: 'Penjualan per Karyawan',
+        child: _EmptyInline(message: 'Belum ada karyawan aktif.'),
+      );
+    }
+    return _SectionCard(
+      title: 'Penjualan per Karyawan',
+      child: Column(
+        children: List.generate(items.length, (index) {
+          final item = items[index];
+          return Column(
+            children: [
+              _SimpleAmountTile(
+                title: item.employeeName,
+                subtitle: '${item.transactions} transaksi',
+                amount: item.salesTotal,
+              ),
+              if (index != items.length - 1) const Divider(height: 20),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+}
+
 class _BreakdownCard extends StatelessWidget {
   const _BreakdownCard({required this.breakdown});
 
@@ -310,6 +495,22 @@ class _BreakdownCard extends StatelessWidget {
         'Paket Data',
         breakdown.dataPackages,
         Icons.data_usage_outlined,
+      ),
+      _BreakdownRow(
+        'Isi Saldo DANA',
+        breakdown.dana,
+        Icons.account_balance_wallet_outlined,
+      ),
+      _BreakdownRow(
+        'Token Listrik',
+        breakdown.tokenElectricity,
+        Icons.electric_bolt_outlined,
+      ),
+      _BreakdownRow('Transfer', breakdown.transfer, Icons.swap_horiz_outlined),
+      _BreakdownRow(
+        'Tarik Tunai',
+        breakdown.cashWithdrawal,
+        Icons.payments_outlined,
       ),
     ];
     return _SectionCard(
@@ -380,15 +581,16 @@ class _SalesBreakdownTile extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              'Untung ${formatRupiah(row.data.profit)}',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: row.data.profit >= 0
-                    ? _RecapsPageState._successColor
-                    : _RecapsPageState._dangerColor,
-                fontWeight: FontWeight.w800,
+            if (ApiClient.isOwner)
+              Text(
+                'Untung ${formatRupiah(row.data.profit)}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: row.data.profit >= 0
+                      ? _RecapsPageState._successColor
+                      : _RecapsPageState._dangerColor,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-            ),
           ],
         ),
       ],
@@ -455,7 +657,9 @@ class _ProductDetailCard extends StatelessWidget {
                 title: product.name,
                 subtitle: 'Terjual ${product.quantity}',
                 amount: product.omzet,
-                trailing: 'Untung ${formatRupiah(product.profit)}',
+                trailing: ApiClient.isOwner
+                    ? 'Untung ${formatRupiah(product.profit)}'
+                    : null,
               ),
               if (index != products.length - 1) const Divider(height: 20),
             ],

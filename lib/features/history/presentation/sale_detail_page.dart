@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/utils/formatters.dart';
+import '../../receipts/presentation/sales_receipt_preview_page.dart';
 import '../data/history_repository.dart';
 
 class SaleDetailPage extends StatefulWidget {
@@ -65,6 +66,14 @@ class _SaleDetailPageState extends State<SaleDetailPage> {
     });
   }
 
+  void _openReceipt(SaleDetail detail) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => SalesReceiptPreviewPage(detail: detail),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final detail = _detail;
@@ -106,9 +115,32 @@ class _SaleDetailPageState extends State<SaleDetailPage> {
                 _ItemsCard(items: detail.items),
                 const SizedBox(height: 16),
                 _TotalsCard(summary: detail.summary),
+                const SizedBox(height: 16),
+                _ReceiptActionCard(onPreview: () => _openReceipt(detail)),
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReceiptActionCard extends StatelessWidget {
+  const _ReceiptActionCard({required this.onPreview});
+
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SectionCard(
+      title: 'Struk Pelanggan',
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: onPreview,
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: const Text('Preview / Bagikan PDF'),
         ),
       ),
     );
@@ -225,13 +257,14 @@ class _SaleItemTile extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 3),
-              Text(
-                'Modal ${formatRupiah(item.unitCost)} - Untung ${formatRupiah(item.lineProfit)}',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: _SaleDetailPageState._mutedColor,
-                  fontWeight: FontWeight.w600,
+              if (ApiClient.isOwner)
+                Text(
+                  'Modal ${formatRupiah(item.unitCost)} - Untung ${formatRupiah(item.lineProfit)}',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: _SaleDetailPageState._mutedColor,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -259,22 +292,24 @@ class _TotalsCard extends StatelessWidget {
       title: 'Ringkasan',
       child: Column(
         children: [
-          _InfoRow(
-            label: 'Total Modal',
-            value: formatRupiah(summary.totalCost),
-          ),
-          const SizedBox(height: 12),
+          if (ApiClient.isOwner)
+            _InfoRow(
+              label: 'Total Modal',
+              value: formatRupiah(summary.totalCost),
+            ),
+          if (ApiClient.isOwner) const SizedBox(height: 12),
           _InfoRow(
             label: 'Total Penjualan',
             value: formatRupiah(summary.total),
           ),
-          const Divider(height: 28),
-          _InfoRow(
-            label: 'Keuntungan',
-            value: formatRupiah(summary.profit),
-            valueColor: _SaleDetailPageState._successColor,
-            isEmphasized: true,
-          ),
+          if (ApiClient.isOwner) const Divider(height: 28),
+          if (ApiClient.isOwner)
+            _InfoRow(
+              label: 'Keuntungan',
+              value: formatRupiah(summary.profit),
+              valueColor: _SaleDetailPageState._successColor,
+              isEmphasized: true,
+            ),
         ],
       ),
     );

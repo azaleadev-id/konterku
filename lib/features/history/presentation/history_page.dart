@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/widgets/date_range_filter_card.dart';
 import '../../expenses/presentation/expenses_page.dart';
+import '../../receipts/presentation/combined_receipt_preview_page.dart';
 import '../data/history_repository.dart';
 import 'sale_detail_page.dart';
 import '../../phones/presentation/phone_detail_page.dart';
 import '../../services/presentation/service_detail_page.dart';
+import '../../products/presentation/change_requests_page.dart';
 
 enum HistoryDateFilter {
   today('Hari Ini'),
+  yesterday('Kemarin'),
   thisWeek('Minggu Ini'),
   thisMonth('Bulan Ini'),
+  thisYear('Tahun Ini'),
+  custom('Pilih Tanggal'),
   all('Semua');
 
   const HistoryDateFilter(this.label);
@@ -20,7 +27,9 @@ enum HistoryDateFilter {
 }
 
 class HistoryPage extends StatefulWidget {
-  const HistoryPage({super.key});
+  const HistoryPage({super.key, this.menuKasir = false});
+
+  final bool menuKasir;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -38,10 +47,13 @@ class _HistoryPageState extends State<HistoryPage> {
   final _searchController = TextEditingController();
 
   List<HistoryItem> _items = [];
+  final Set<String> _deletingIds = {};
+  final Set<String> _selectedHistoryKeys = {};
   String? _error;
   bool _isLoading = true;
   HistoryCategory? _selectedCategory;
   HistoryDateFilter _dateFilter = HistoryDateFilter.all;
+  DateTimeRange? _customDateRange;
 
   List<HistoryItem> get _filteredItems {
     final query = _searchController.text;
@@ -49,11 +61,20 @@ class _HistoryPageState extends State<HistoryPage> {
       final selectedCategory = _selectedCategory;
       final matchesCategory =
           selectedCategory == null || item.category == selectedCategory;
-      return matchesCategory &&
+      return (!widget.menuKasir || _isPrintable(item)) &&
+          matchesCategory &&
           item.matchesQuery(query) &&
           _matchesDateFilter(item);
     }).toList();
   }
+
+  List<HistoryItem> get _selectedItems => _items
+      .where(
+        (item) =>
+            _isPrintable(item) &&
+            _selectedHistoryKeys.contains(_selectionKey(item)),
+      )
+      .toList();
 
   @override
   void initState() {
@@ -80,6 +101,7 @@ class _HistoryPageState extends State<HistoryPage> {
       }
       setState(() {
         _items = items;
+        _retainExistingSelections(items);
         _isLoading = false;
       });
     } on ApiException catch (error) {
@@ -97,6 +119,7 @@ class _HistoryPageState extends State<HistoryPage> {
       }
       setState(() {
         _items = items;
+        _retainExistingSelections(items);
         _error = null;
         _isLoading = false;
       });
@@ -105,6 +128,40 @@ class _HistoryPageState extends State<HistoryPage> {
     } catch (error) {
       _setError('Gagal memuat riwayat: $error');
     }
+  }
+
+  bool _isPrintable(HistoryItem item) {
+    return item.type == HistoryType.sale || item.type == HistoryType.service;
+  }
+
+  String _selectionKey(HistoryItem item) => '${item.type.name}:${item.id}';
+
+  void _retainExistingSelections(List<HistoryItem> items) {
+    final existingKeys = items.where(_isPrintable).map(_selectionKey).toSet();
+    _selectedHistoryKeys.removeWhere((key) => !existingKeys.contains(key));
+  }
+
+  void _toggleSelection(HistoryItem item, bool selected) {
+    setState(() {
+      if (selected) {
+        _selectedHistoryKeys.add(_selectionKey(item));
+      } else {
+        _selectedHistoryKeys.remove(_selectionKey(item));
+      }
+    });
+  }
+
+  Future<void> _openCombinedReceipt() async {
+    final selectedItems = _selectedItems;
+    if (selectedItems.isEmpty) {
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) =>
+            CombinedReceiptPreviewPage(items: List.unmodifiable(selectedItems)),
+      ),
+    );
   }
 
   void _setError(String message) {
@@ -125,19 +182,90 @@ class _HistoryPageState extends State<HistoryPage> {
     final now = DateTime.now();
     final date = item.date.toLocal();
     final todayStart = DateTime(now.year, now.month, now.day);
+    final yesterdayStart = todayStart.subtract(const Duration(days: 1));
+    final customRange = _customDateRange;
 
     return switch (_dateFilter) {
       HistoryDateFilter.today =>
         !date.isBefore(todayStart) &&
             date.isBefore(todayStart.add(const Duration(days: 1))),
+      HistoryDateFilter.yesterday =>
+        !date.isBefore(yesterdayStart) && date.isBefore(todayStart),
       HistoryDateFilter.thisWeek => !date.isBefore(
         todayStart.subtract(Duration(days: now.weekday - 1)),
       ),
       HistoryDateFilter.thisMonth => !date.isBefore(
         DateTime(now.year, now.month),
       ),
+      HistoryDateFilter.thisYear => !date.isBefore(DateTime(now.year)),
+      HistoryDateFilter.custom =>
+        customRange != null &&
+            !date.isBefore(
+              DateTime(
+                customRange.start.year,
+                customRange.start.month,
+                customRange.start.day,
+              ),
+            ) &&
+            date.isBefore(
+              DateTime(
+                customRange.end.year,
+                customRange.end.month,
+                customRange.end.day,
+              ).add(const Duration(days: 1)),
+            ),
       HistoryDateFilter.all => true,
     };
+  }
+
+  DateTimeRange? get _displayDateRange {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return switch (_dateFilter) {
+      HistoryDateFilter.today => DateTimeRange(start: today, end: today),
+      HistoryDateFilter.yesterday => DateTimeRange(
+        start: today.subtract(const Duration(days: 1)),
+        end: today.subtract(const Duration(days: 1)),
+      ),
+      HistoryDateFilter.thisWeek => DateTimeRange(
+        start: today.subtract(Duration(days: now.weekday - 1)),
+        end: today,
+      ),
+      HistoryDateFilter.thisMonth => DateTimeRange(
+        start: DateTime(now.year, now.month),
+        end: today,
+      ),
+      HistoryDateFilter.thisYear => DateTimeRange(
+        start: DateTime(now.year),
+        end: today,
+      ),
+      HistoryDateFilter.custom => _customDateRange,
+      HistoryDateFilter.all => null,
+    };
+  }
+
+  Future<void> _changeDateFilter(HistoryDateFilter filter) async {
+    if (filter == HistoryDateFilter.custom) {
+      final now = DateTime.now();
+      final range = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(now.year, now.month, now.day),
+        initialDateRange:
+            _customDateRange ??
+            DateTimeRange(
+              start: DateTime(now.year, now.month, now.day),
+              end: DateTime(now.year, now.month, now.day),
+            ),
+      );
+      if (range == null) return;
+      setState(() {
+        _customDateRange = range;
+        _dateFilter = filter;
+      });
+      return;
+    }
+    setState(() => _dateFilter = filter);
   }
 
   void _openDetail(HistoryItem item) {
@@ -169,6 +297,131 @@ class _HistoryPageState extends State<HistoryPage> {
         builder: (context) => SaleDetailPage(saleId: item.id),
       ),
     );
+  }
+
+  Future<void> _deleteHistoryItem(HistoryItem item) async {
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String?>(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text(
+              !ApiClient.isOwner && item.type == HistoryType.sale
+                  ? 'Ajukan pembatalan penjualan?'
+                  : 'Hapus dari Riwayat?',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_deleteImpact(item)),
+                if (!ApiClient.isOwner && item.type == HistoryType.sale) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: reasonController,
+                    maxLength: 500,
+                    minLines: 2,
+                    maxLines: 4,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'Alasan wajib',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(null),
+                child: const Text('Batal'),
+              ),
+              FilledButton(
+                onPressed:
+                    !ApiClient.isOwner &&
+                        item.type == HistoryType.sale &&
+                        reasonController.text.trim().isEmpty
+                    ? null
+                    : () =>
+                          Navigator.of(context)
+                              .pop(reasonController.text.trim()),
+                child: Text(
+                  !ApiClient.isOwner && item.type == HistoryType.sale
+                      ? 'Kirim Permintaan'
+                      : 'Hapus',
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    reasonController.dispose();
+    if (reason == null || _deletingIds.contains(item.id)) {
+      return;
+    }
+
+    setState(() {
+      _deletingIds.add(item.id);
+    });
+    try {
+      await _repository.deleteHistoryItem(
+        item,
+        reason: !ApiClient.isOwner && item.type == HistoryType.sale
+            ? reason
+            : null,
+      );
+      if (!mounted) {
+        return;
+      }
+      _selectedHistoryKeys.remove(_selectionKey(item));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            !ApiClient.isOwner && item.type == HistoryType.sale
+                ? 'Permintaan pembatalan penjualan dikirim ke owner.'
+                : item.isPhoneSale
+                ? 'Penjualan HP dibatalkan dan barang kembali ke stok.'
+                : 'Transaksi dihapus dari riwayat.',
+          ),
+        ),
+      );
+      await _refreshSales();
+    } on ApiException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus: ${error.message}')),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal menghapus: $error')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingIds.remove(item.id);
+        });
+      }
+    }
+  }
+
+  String _deleteImpact(HistoryItem item) {
+    if (item.type == HistoryType.phone && item.isPhoneSale) {
+      return 'Penjualan HP akan dibatalkan dan barang kembali ke stok. Riwayat pembeliannya tetap ada.';
+    }
+    return switch (item.type) {
+      HistoryType.sale =>
+        'Transaksi penjualan akan dibatalkan dan stok barang dikembalikan.',
+      HistoryType.service => 'Data servis dan riwayat pembayaran terkait akan dihapus dari tampilan.',
+      HistoryType.phone => 'Data pembelian HP akan dihapus. Jika sudah terjual, riwayat penjualannya ikut terhapus.',
+      HistoryType.expense =>
+        'Pengeluaran ini tidak lagi muncul di riwayat atau rekap.',
+    };
   }
 
   void _showExpenseDetail(HistoryItem item) {
@@ -238,13 +491,30 @@ class _HistoryPageState extends State<HistoryPage> {
 
     return Scaffold(
       backgroundColor: _backgroundColor,
+      floatingActionButton: _selectedItems.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _openCombinedReceipt,
+              icon: const Icon(Icons.point_of_sale_outlined),
+              label: Text('Menu Kasir (${_selectedItems.length})'),
+            ),
       appBar: AppBar(
-        title: const Text('Riwayat'),
+        title: Text(widget.menuKasir ? 'Menu Kasir' : 'Riwayat'),
         centerTitle: false,
         backgroundColor: _backgroundColor,
         foregroundColor: _textColor,
         surfaceTintColor: Colors.transparent,
         actions: [
+          if (ApiClient.isOwner && !widget.menuKasir)
+            IconButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (context) => const ChangeRequestsPage(),
+                ),
+              ),
+              icon: const Icon(Icons.fact_check_outlined),
+              tooltip: 'Permintaan persetujuan',
+            ),
           IconButton(
             onPressed: _isLoading ? null : _loadSales,
             icon: const Icon(Icons.sync_outlined),
@@ -256,7 +526,7 @@ class _HistoryPageState extends State<HistoryPage> {
         child: RefreshIndicator(
           onRefresh: _refreshSales,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
             children: [
               _HistoryControls(
                 selectedCategory: _selectedCategory,
@@ -268,19 +538,39 @@ class _HistoryPageState extends State<HistoryPage> {
                 searchController: _searchController,
                 onSearchChanged: (_) => setState(() {}),
                 selectedDateFilter: _dateFilter,
-                onDateFilterChanged: (filter) {
-                  setState(() {
-                    _dateFilter = filter;
-                  });
-                },
+                dateRange: _displayDateRange,
+                onDateFilterChanged: _changeDateFilter,
               ),
+              if (_selectedItems.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${_selectedItems.length} riwayat dipilih untuk Menu Kasir',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        setState(_selectedHistoryKeys.clear);
+                      },
+                      child: const Text('Bersihkan'),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 16),
               if (_isLoading)
                 const _LoadingState()
               else if (_error != null)
                 _ErrorState(message: _error!, onRetry: _loadSales)
               else if (filteredItems.isEmpty)
-                const _EmptyState(message: 'Belum ada transaksi')
+                _EmptyState(
+                  message: widget.menuKasir
+                      ? 'Belum ada transaksi penjualan atau servis'
+                      : 'Belum ada transaksi',
+                )
               else
                 ...filteredItems.map(
                   (item) => Padding(
@@ -288,6 +578,14 @@ class _HistoryPageState extends State<HistoryPage> {
                     child: _HistoryCard(
                       item: item,
                       onTap: () => _openDetail(item),
+                      onDelete: () => _deleteHistoryItem(item),
+                      isDeleting: _deletingIds.contains(item.id),
+                      isSelectable: _isPrintable(item),
+                      isSelected: _selectedHistoryKeys.contains(
+                        _selectionKey(item),
+                      ),
+                      onSelectionChanged: (selected) =>
+                          _toggleSelection(item, selected),
                     ),
                   ),
                 ),
@@ -306,6 +604,7 @@ class _HistoryControls extends StatelessWidget {
     required this.searchController,
     required this.onSearchChanged,
     required this.selectedDateFilter,
+    required this.dateRange,
     required this.onDateFilterChanged,
   });
 
@@ -314,6 +613,7 @@ class _HistoryControls extends StatelessWidget {
   final TextEditingController searchController;
   final ValueChanged<String> onSearchChanged;
   final HistoryDateFilter selectedDateFilter;
+  final DateTimeRange? dateRange;
   final ValueChanged<HistoryDateFilter> onDateFilterChanged;
 
   @override
@@ -359,18 +659,27 @@ class _HistoryControls extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
+        DateRangeFilterCard(
+          dateRange: dateRange,
+          isCustom: selectedDateFilter == HistoryDateFilter.custom,
+          onTap: () => onDateFilterChanged(HistoryDateFilter.custom),
+        ),
+        const SizedBox(height: 8),
         Align(
           alignment: Alignment.centerLeft,
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: HistoryDateFilter.values.map((filter) {
-              return ChoiceChip(
-                label: Text(filter.label),
-                selected: filter == selectedDateFilter,
-                onSelected: (_) => onDateFilterChanged(filter),
-              );
-            }).toList(),
+            children: HistoryDateFilter.values
+                .where((filter) => filter != HistoryDateFilter.custom)
+                .map((filter) {
+                  return ChoiceChip(
+                    label: Text(filter.label),
+                    selected: filter == selectedDateFilter,
+                    onSelected: (_) => onDateFilterChanged(filter),
+                  );
+                })
+                .toList(),
           ),
         ),
       ],
@@ -379,15 +688,29 @@ class _HistoryControls extends StatelessWidget {
 }
 
 class _HistoryCard extends StatelessWidget {
-  const _HistoryCard({required this.item, required this.onTap});
+  const _HistoryCard({
+    required this.item,
+    required this.onTap,
+    required this.onDelete,
+    required this.isDeleting,
+    required this.isSelectable,
+    required this.isSelected,
+    required this.onSelectionChanged,
+  });
 
   final HistoryItem item;
   final VoidCallback onTap;
+  final VoidCallback onDelete;
+  final bool isDeleting;
+  final bool isSelectable;
+  final bool isSelected;
+  final ValueChanged<bool> onSelectionChanged;
 
   @override
   Widget build(BuildContext context) {
+    final cardColor = AppCardColors.forKey(item.displayType);
     return Material(
-      color: Colors.white,
+      color: cardColor.withValues(alpha: 0.24),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -403,14 +726,12 @@ class _HistoryCard extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: _HistoryPageState._primaryColor.withValues(
-                        alpha: 0.10,
-                      ),
+                      color: cardColor.withValues(alpha: 0.30),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Icon(
                       _iconFor(item.category),
-                      color: _HistoryPageState._primaryColor,
+                      color: AppCardColors.ink,
                       size: 21,
                     ),
                   ),
@@ -438,6 +759,28 @@ class _HistoryCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
+                  if (isSelectable)
+                    Checkbox(
+                      value: isSelected,
+                      onChanged: isDeleting
+                          ? null
+                          : (selected) => onSelectionChanged(selected ?? false),
+                    ),
+                  IconButton(
+                    onPressed: isDeleting ? null : onDelete,
+                    tooltip: 'Hapus dari riwayat',
+                    visualDensity: VisualDensity.compact,
+                    icon: isDeleting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.delete_outline,
+                            color: _HistoryPageState._dangerColor,
+                          ),
                   ),
                   const Icon(Icons.chevron_right_outlined),
                 ],
@@ -472,12 +815,19 @@ class _HistoryCard extends StatelessWidget {
                         HistoryType.sale => item.category.label,
                         HistoryType.service => 'Total Tagihan',
                         HistoryType.phone =>
-                          item.title.startsWith('Beli ')
+                          !ApiClient.isOwner
+                              ? 'Transaksi HP'
+                              : item.title.startsWith('Beli ')
                               ? 'Modal Beli'
                               : 'Harga Jual',
                         HistoryType.expense => item.subtitle,
                       },
-                      value: item.amountText,
+                      value:
+                          item.type == HistoryType.phone &&
+                              !ApiClient.isOwner &&
+                              !item.isPhoneSale
+                          ? '-'
+                          : item.amountText,
                       valueColor: item.type == HistoryType.expense
                           ? _HistoryPageState._dangerColor
                           : _HistoryPageState._textColor,
@@ -486,8 +836,14 @@ class _HistoryCard extends StatelessWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: _MetricBlock(
-                      label: item.subtitle,
-                      value: item.status,
+                      label:
+                          item.type == HistoryType.phone && !ApiClient.isOwner
+                          ? 'Status'
+                          : item.subtitle,
+                      value:
+                          item.type == HistoryType.phone && !ApiClient.isOwner
+                          ? (item.isPhoneSale ? 'Terjual' : 'Stok')
+                          : item.status,
                       valueColor: item.type == HistoryType.sale
                           ? _HistoryPageState._successColor
                           : item.type == HistoryType.expense
@@ -512,6 +868,10 @@ class _HistoryCard extends StatelessWidget {
       HistoryCategory.voucher => Icons.confirmation_number_outlined,
       HistoryCategory.pulsa => Icons.sim_card_outlined,
       HistoryCategory.dataPackage => Icons.data_usage_outlined,
+      HistoryCategory.dana => Icons.account_balance_wallet_outlined,
+      HistoryCategory.transfer => Icons.account_balance_outlined,
+      HistoryCategory.cashWithdrawal => Icons.atm_outlined,
+      HistoryCategory.tokenElectricity => Icons.electric_bolt_outlined,
       HistoryCategory.expense => Icons.payments_outlined,
     };
   }

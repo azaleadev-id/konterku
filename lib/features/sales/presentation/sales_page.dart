@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/theme/app_card_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../../products/data/product.dart';
 import '../../products/data/product_api_repository.dart';
@@ -23,6 +24,15 @@ class _SalesPageState extends State<SalesPage> {
   static const _dangerColor = Color(0xFFDC2626);
   static const _textColor = Color(0xFF111827);
   static const _mutedColor = Color(0xFF6B7280);
+  static const _categories = [
+    'Semua',
+    'Barang',
+    'Kartu Perdana',
+    'Pulsa',
+    'Paket Data',
+    'Voucher',
+    'Sparepart',
+  ];
 
   final _productRepository = const ProductApiRepository();
   final _saleRepository = const SaleApiRepository();
@@ -32,13 +42,17 @@ class _SalesPageState extends State<SalesPage> {
   final _costPriceController = TextEditingController();
   final _sellingPriceController = TextEditingController();
   final _quantityController = TextEditingController(text: '1');
+  final _cashReceivedController = TextEditingController();
 
   List<Product> _products = [];
+  List<_SalesCartItem> _cartItems = [];
   String? _selectedProductId;
+  String _selectedCategory = 'Semua';
   String? _productsError;
   bool _isManualItem = false;
   bool _isLoadingProducts = true;
   bool _isSaving = false;
+  String _paymentMethod = 'cash';
 
   Product? get _selectedProduct {
     final selectedProductId = _selectedProductId;
@@ -50,24 +64,30 @@ class _SalesPageState extends State<SalesPage> {
 
   List<Product> get _filteredProducts {
     final query = _searchController.text.trim().toLowerCase();
-    if (query.isEmpty || _isManualItem) {
-      return _products;
+    if (_isManualItem) {
+      return const [];
     }
 
     return _products.where((product) {
-      return product.name.toLowerCase().contains(query) ||
+      final matchesCategory =
+          _selectedCategory == 'Semua' || product.category == _selectedCategory;
+      final matchesQuery =
+          query.isEmpty ||
+          product.name.toLowerCase().contains(query) ||
           product.barcode.toLowerCase().contains(query) ||
           product.category.toLowerCase().contains(query);
+      return matchesCategory && matchesQuery;
     }).toList();
   }
 
   int get _costPrice => _parseNumber(_costPriceController.text);
   int get _sellingPrice => _parseNumber(_sellingPriceController.text);
   int get _quantity => _parseNumber(_quantityController.text);
-  int get _summaryQuantity => _quantity == 0 ? 1 : _quantity;
-  int get _totalCost => _costPrice * _summaryQuantity;
-  int get _totalSales => _sellingPrice * _summaryQuantity;
-  int get _profit => (_sellingPrice - _costPrice) * _summaryQuantity;
+  int get _totalCost =>
+      _cartItems.fold(0, (total, item) => total + item.lineCost);
+  int get _totalSales =>
+      _cartItems.fold(0, (total, item) => total + item.lineTotal);
+  int get _profit => _totalSales - _totalCost;
 
   @override
   void initState() {
@@ -82,6 +102,7 @@ class _SalesPageState extends State<SalesPage> {
     _costPriceController.dispose();
     _sellingPriceController.dispose();
     _quantityController.dispose();
+    _cashReceivedController.dispose();
     super.dispose();
   }
 
@@ -157,26 +178,67 @@ class _SalesPageState extends State<SalesPage> {
   }
 
   Future<void> _openScanner() async {
-    final code = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(builder: (context) => const SalesScannerPage()),
+    final codes = await Navigator.of(context).push<List<String>>(
+      MaterialPageRoute<List<String>>(
+        builder: (context) => const SalesMultiScannerPage(),
+      ),
     );
 
-    if (!mounted || code == null) {
+    if (!mounted || codes == null || codes.isEmpty) {
       return;
     }
 
-    final product = _productByBarcode(code);
-    if (product == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Barang dengan kode ini belum terdaftar')),
+    final failedCodes = <String>[];
+    for (final code in codes) {
+      final product = _productByBarcode(code);
+      if (product == null || !_addProductToCart(product, 1)) {
+        failedCodes.add(code);
+      }
+    }
+
+    if (failedCodes.isNotEmpty) {
+      _showSaveError(
+        'Kode tidak masuk (belum terdaftar atau stok tidak cukup): '
+        '${failedCodes.join(', ')}',
       );
-      return;
     }
-
-    _selectProduct(product);
   }
 
-  Future<void> _saveSale() async {
+  bool _addProductToCart(Product product, int quantity, {int? sellingPrice}) {
+    final updatedCart = List<_SalesCartItem>.of(_cartItems);
+    final unitPrice = sellingPrice ?? product.sellingPrice;
+    final currentQuantity = updatedCart
+        .where((item) => item.product?.id == product.id)
+        .fold(0, (total, item) => total + item.quantity);
+    if (currentQuantity + quantity > product.stock) {
+      return false;
+    }
+
+    final index = updatedCart.indexWhere(
+      (item) =>
+          item.product?.id == product.id && item.sellingPrice == unitPrice,
+    );
+    if (index < 0) {
+      updatedCart.add(
+        _SalesCartItem.product(
+          product: product,
+          quantity: quantity,
+          costPrice: product.costPrice,
+          sellingPrice: unitPrice,
+        ),
+      );
+    } else {
+      updatedCart[index] = updatedCart[index].copyWith(
+        quantity: updatedCart[index].quantity + quantity,
+      );
+    }
+    setState(() {
+      _cartItems = updatedCart;
+    });
+    return true;
+  }
+
+  void _addCurrentItemToCart() {
     if (_isSaving) {
       return;
     }
@@ -194,24 +256,76 @@ class _SalesPageState extends State<SalesPage> {
     }
 
     final selectedProduct = _selectedProduct;
+    if (selectedProduct != null) {
+      if (!_addProductToCart(
+        selectedProduct,
+        _quantity,
+        sellingPrice: _sellingPrice,
+      )) {
+        _showSaveError(
+          'Stok ${selectedProduct.name} tidak cukup untuk jumlah di keranjang.',
+        );
+        return;
+      }
+    } else {
+      setState(() {
+        _cartItems = [
+          ..._cartItems,
+          _SalesCartItem.manual(
+            name: _manualItemController.text.trim(),
+            quantity: _quantity,
+            costPrice: _costPrice,
+            sellingPrice: _sellingPrice,
+          ),
+        ];
+      });
+    }
+
+    setState(_resetCurrentItem);
+  }
+
+  void _resetCurrentItem() {
+    _isManualItem = false;
+    _selectedProductId = null;
+    _searchController.clear();
+    _manualItemController.clear();
+    _costPriceController.clear();
+    _sellingPriceController.clear();
+    _quantityController.text = '1';
+  }
+
+  void _removeCartItem(_SalesCartItem item) {
+    setState(() {
+      _cartItems = List<_SalesCartItem>.of(_cartItems)..remove(item);
+    });
+  }
+
+  Future<void> _saveSale() async {
+    if (_isSaving) {
+      return;
+    }
+    if (_cartItems.isEmpty) {
+      _showSaveError('Keranjang masih kosong.');
+      return;
+    }
+    final paidAmount = _paymentMethod == 'cash'
+        ? _parseNumber(_cashReceivedController.text)
+        : _totalSales;
+    if (_paymentMethod == 'cash' && paidAmount < _totalSales) {
+      _showSaveError('Uang diterima belum mencukupi total transaksi.');
+      return;
+    }
 
     setState(() {
       _isSaving = true;
     });
 
     try {
-      final result = selectedProduct == null
-          ? await _saleRepository.createManualSale(
-              productName: _manualItemController.text.trim(),
-              quantity: _quantity,
-              costPrice: _costPrice,
-              sellingPrice: _sellingPrice,
-            )
-          : await _saleRepository.createProductSale(
-              product: selectedProduct,
-              quantity: _quantity,
-              sellingPrice: _sellingPrice,
-            );
+      final result = await _saleRepository.createCartSale(
+        items: _cartItems.map((item) => item.toDraft()).toList(),
+        paymentMethod: _paymentMethod,
+        paidAmount: paidAmount,
+      );
 
       if (!mounted) {
         return;
@@ -221,21 +335,19 @@ class _SalesPageState extends State<SalesPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            result.transactionNumber.isEmpty
-                ? 'Penjualan berhasil disimpan'
+            result.isPending
+                ? 'Penjualan tersimpan di perangkat; menunggu sinkronisasi.'
+                : result.transactionNumber.isEmpty
+                ? 'Penjualan ${result.itemCount} item berhasil disimpan'
                 : 'Penjualan ${result.transactionNumber} berhasil disimpan',
           ),
         ),
       );
 
       setState(() {
-        _isManualItem = false;
-        _selectedProductId = null;
-        _searchController.clear();
-        _manualItemController.clear();
-        _costPriceController.clear();
-        _sellingPriceController.clear();
-        _quantityController.text = '1';
+        _cartItems.clear();
+        _resetCurrentItem();
+        _cashReceivedController.clear();
       });
       await _loadProducts(keepSelection: false);
     } on ApiException catch (error) {
@@ -330,7 +442,7 @@ class _SalesPageState extends State<SalesPage> {
                                 ? null
                                 : _openScanner,
                             icon: const Icon(Icons.qr_code_scanner_outlined),
-                            tooltip: 'Scan barang',
+                            tooltip: 'Scan beberapa barang',
                           ),
                         ),
                       ),
@@ -358,12 +470,37 @@ class _SalesPageState extends State<SalesPage> {
                             message: _productsError!,
                             onRetry: () => _loadProducts(keepSelection: true),
                           )
-                        else
+                        else ...[
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: _categories.map((category) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ChoiceChip(
+                                    label: Text(category),
+                                    selected: _selectedCategory == category,
+                                    onSelected: (_) {
+                                      setState(() {
+                                        _selectedCategory = category;
+                                        _selectedProductId = null;
+                                        _searchController.clear();
+                                        _costPriceController.clear();
+                                        _sellingPriceController.clear();
+                                      });
+                                    },
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
                           _ProductPickerList(
                             products: _filteredProducts,
                             selectedProductId: _selectedProductId,
                             onSelected: _selectProduct,
                           ),
+                        ],
                         const SizedBox(height: 12),
                         if (selectedProduct != null)
                           _StockIndicator(product: selectedProduct),
@@ -385,26 +522,28 @@ class _SalesPageState extends State<SalesPage> {
                   title: 'Transaksi Penjualan',
                   child: Column(
                     children: [
-                      TextFormField(
-                        controller: _costPriceController,
-                        readOnly: !_isManualItem && selectedProduct != null,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.next,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        onChanged: (_) => _refreshSummary(),
-                        decoration: const InputDecoration(
-                          labelText: 'Harga Modal',
-                          prefixText: 'Rp ',
-                          prefixIcon: Icon(Icons.payments_outlined),
+                      if (ApiClient.isOwner)
+                        TextFormField(
+                          controller: _costPriceController,
+                          readOnly: !_isManualItem && selectedProduct != null,
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.next,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          onChanged: (_) => _refreshSummary(),
+                          decoration: const InputDecoration(
+                            labelText: 'Harga Modal',
+                            prefixText: 'Rp ',
+                            prefixIcon: Icon(Icons.payments_outlined),
+                          ),
+                          validator: (value) =>
+                              _validatePositiveNumber(value, 'Harga modal'),
                         ),
-                        validator: (value) =>
-                            _validatePositiveNumber(value, 'Harga modal'),
-                      ),
-                      const SizedBox(height: 14),
+                      if (ApiClient.isOwner) const SizedBox(height: 14),
                       TextFormField(
                         controller: _sellingPriceController,
+                        readOnly: !_isManualItem && selectedProduct != null,
                         keyboardType: TextInputType.number,
                         textInputAction: TextInputAction.next,
                         inputFormatters: [
@@ -447,21 +586,127 @@ class _SalesPageState extends State<SalesPage> {
                           return null;
                         },
                       ),
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _isSaving ? null : _addCurrentItemToCart,
+                          icon: const Icon(Icons.add_shopping_cart_outlined),
+                          label: const Text('Tambah ke Keranjang'),
+                        ),
+                      ),
                     ],
                   ),
+                ),
+                const SizedBox(height: 16),
+                _SectionCard(
+                  title: 'Keranjang Penjualan (${_cartItems.length})',
+                  child: _cartItems.isEmpty
+                      ? const Text('Belum ada barang di keranjang.')
+                      : Column(
+                          children: [
+                            for (final item in _cartItems)
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  '${item.quantity} x '
+                                  '${formatRupiah(item.sellingPrice)}',
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      formatRupiah(item.lineTotal),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelLarge
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                    ),
+                                    IconButton(
+                                      onPressed: _isSaving
+                                          ? null
+                                          : () => _removeCartItem(item),
+                                      icon: const Icon(Icons.close),
+                                      tooltip: 'Hapus dari keranjang',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
                 ),
                 const SizedBox(height: 16),
                 _SummaryCard(
                   totalCost: _totalCost,
                   totalSales: _totalSales,
                   profit: _profit,
+                  showCost: ApiClient.isOwner,
+                ),
+                const SizedBox(height: 12),
+                _SectionCard(
+                  title: 'Pembayaran',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        initialValue: _paymentMethod,
+                        decoration: const InputDecoration(
+                          labelText: 'Metode pembayaran',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'cash', child: Text('Tunai')),
+                          DropdownMenuItem(
+                            value: 'transfer',
+                            child: Text('Transfer'),
+                          ),
+                          DropdownMenuItem(value: 'qris', child: Text('QRIS')),
+                        ],
+                        onChanged: _isSaving
+                            ? null
+                            : (value) => setState(
+                                () => _paymentMethod = value ?? 'cash',
+                              ),
+                      ),
+                      if (_paymentMethod == 'cash') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _cashReceivedController,
+                          onChanged: (_) => setState(() {}),
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: 'Uang diterima',
+                            prefixText: 'Rp ',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Kembalian: ${formatRupiah((_parseNumber(_cashReceivedController.text) - _totalSales).clamp(0, 1 << 62).toInt())}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   height: 52,
                   child: FilledButton.icon(
-                    onPressed: _isSaving ? null : _saveSale,
+                    onPressed: _isSaving || _cartItems.isEmpty
+                        ? null
+                        : _saveSale,
                     icon: _isSaving
                         ? const SizedBox(
                             width: 18,
@@ -470,7 +715,9 @@ class _SalesPageState extends State<SalesPage> {
                           )
                         : const Icon(Icons.save_outlined),
                     label: Text(
-                      _isSaving ? 'Menyimpan...' : 'Simpan Penjualan',
+                      _isSaving
+                          ? 'Menyimpan...'
+                          : 'Simpan Penjualan (${_cartItems.length} item)',
                     ),
                     style: FilledButton.styleFrom(
                       backgroundColor: _primaryColor,
@@ -502,6 +749,69 @@ class _SalesPageState extends State<SalesPage> {
     }
     return null;
   }
+}
+
+class _SalesCartItem {
+  const _SalesCartItem.product({
+    required this.product,
+    required this.quantity,
+    required this.costPrice,
+    required this.sellingPrice,
+  }) : manualName = null;
+
+  const _SalesCartItem.manual({
+    required String name,
+    required this.quantity,
+    required this.costPrice,
+    required this.sellingPrice,
+  }) : product = null,
+       manualName = name;
+
+  final Product? product;
+  final String? manualName;
+  final int quantity;
+  final int costPrice;
+  final int sellingPrice;
+
+  String get name => product?.name ?? manualName ?? '';
+  int get lineCost => costPrice * quantity;
+  int get lineTotal => sellingPrice * quantity;
+
+  _SalesCartItem copyWith({required int quantity}) {
+    return _SalesCartItem(
+      product: product,
+      manualName: manualName,
+      quantity: quantity,
+      costPrice: costPrice,
+      sellingPrice: sellingPrice,
+    );
+  }
+
+  SaleItemDraft toDraft() {
+    final currentProduct = product;
+    if (currentProduct != null) {
+      return SaleItemDraft.product(
+        productId: currentProduct.id,
+        quantity: quantity,
+        unitPrice: sellingPrice,
+      );
+    }
+
+    return SaleItemDraft.manual(
+      productName: name,
+      quantity: quantity,
+      unitCost: costPrice,
+      unitPrice: sellingPrice,
+    );
+  }
+
+  const _SalesCartItem({
+    required this.product,
+    required this.manualName,
+    required this.quantity,
+    required this.costPrice,
+    required this.sellingPrice,
+  });
 }
 
 class _ProductPickerList extends StatelessWidget {
@@ -547,7 +857,7 @@ class _ProductPickerList extends StatelessWidget {
 
           return Material(
             color: isSelected
-                ? _SalesPageState._primaryColor.withValues(alpha: 0.09)
+                ? _SalesPageState._primaryColor.withValues(alpha: 0.22)
                 : _SalesPageState._backgroundColor,
             borderRadius: BorderRadius.circular(14),
             child: InkWell(
@@ -705,9 +1015,9 @@ class _StockIndicator extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.09),
+        color: color.withValues(alpha: 0.24),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withValues(alpha: 0.20)),
+        border: Border.all(color: color.withValues(alpha: 0.42)),
       ),
       child: Row(
         children: [
@@ -761,7 +1071,7 @@ class _StockPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: color.withValues(alpha: 0.30),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
@@ -778,11 +1088,13 @@ class _SummaryCard extends StatelessWidget {
     required this.totalCost,
     required this.totalSales,
     required this.profit,
+    required this.showCost,
   });
 
   final int totalCost;
   final int totalSales;
   final int profit;
+  final bool showCost;
 
   @override
   Widget build(BuildContext context) {
@@ -794,19 +1106,21 @@ class _SummaryCard extends StatelessWidget {
       title: 'Ringkasan',
       child: Column(
         children: [
-          _SummaryRow(label: 'Total Modal', value: formatRupiah(totalCost)),
-          const SizedBox(height: 12),
+          if (showCost)
+            _SummaryRow(label: 'Total Modal', value: formatRupiah(totalCost)),
+          if (showCost) const SizedBox(height: 12),
           _SummaryRow(
             label: 'Total Penjualan',
             value: formatRupiah(totalSales),
           ),
-          const Divider(height: 28),
-          _SummaryRow(
-            label: 'Keuntungan',
-            value: formatRupiah(profit),
-            valueColor: profitColor,
-            isEmphasized: true,
-          ),
+          if (showCost) const Divider(height: 28),
+          if (showCost)
+            _SummaryRow(
+              label: 'Keuntungan',
+              value: formatRupiah(profit),
+              valueColor: profitColor,
+              isEmphasized: true,
+            ),
         ],
       ),
     );
@@ -861,12 +1175,14 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentColor = AppCardColors.forKey(title);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: accentColor.withValues(alpha: 0.20),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),

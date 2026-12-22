@@ -7,6 +7,11 @@ class Product {
     required this.sellingPrice,
     required this.stock,
     required this.category,
+    this.unit = 'pcs',
+    this.trackStock = true,
+    this.minimumStock = 3,
+    this.qrCode,
+    this.isActive = true,
   });
 
   final String id;
@@ -16,6 +21,11 @@ class Product {
   final int sellingPrice;
   final int stock;
   final String category;
+  final String unit;
+  final bool trackStock;
+  final int minimumStock;
+  final String? qrCode;
+  final bool isActive;
 
   int get profitPerUnit => sellingPrice - costPrice;
 
@@ -28,22 +38,29 @@ class Product {
       sellingPrice: _parseMoney(json['selling_price']),
       stock: _parseInt(json['stock_quantity']),
       category: json['category']?.toString() ?? 'Barang',
+      unit: json['unit']?.toString() ?? 'pcs',
+      trackStock: _parseBool(json['track_stock']),
+      minimumStock: _parseInt(json['minimum_stock'] ?? 3),
+      qrCode: json['qr_code']?.toString(),
+      isActive: json['is_active'] == null
+          ? true
+          : _parseBool(json['is_active']),
     );
   }
 
-  Map<String, dynamic> toApiPayload() {
+  Map<String, dynamic> toApiPayload({bool includeCostPrice = true}) {
     return {
       'name': name,
       'category': category,
-      'cost_price': costPrice,
+      if (includeCostPrice) 'cost_price': costPrice,
       'selling_price': sellingPrice,
-      'track_stock': true,
+      'track_stock': trackStock,
       'stock_quantity': stock,
-      'minimum_stock': 3,
-      'unit': 'pcs',
+      'minimum_stock': minimumStock,
+      'unit': unit,
       'barcode': barcode.trim().isEmpty ? null : barcode.trim(),
-      'qr_code': null,
-      'is_active': true,
+      'qr_code': qrCode,
+      'is_active': isActive,
     };
   }
 
@@ -55,6 +72,11 @@ class Product {
     int? sellingPrice,
     int? stock,
     String? category,
+    String? unit,
+    bool? trackStock,
+    int? minimumStock,
+    String? qrCode,
+    bool? isActive,
   }) {
     return Product(
       id: id ?? this.id,
@@ -64,6 +86,11 @@ class Product {
       sellingPrice: sellingPrice ?? this.sellingPrice,
       stock: stock ?? this.stock,
       category: category ?? this.category,
+      unit: unit ?? this.unit,
+      trackStock: trackStock ?? this.trackStock,
+      minimumStock: minimumStock ?? this.minimumStock,
+      qrCode: qrCode ?? this.qrCode,
+      isActive: isActive ?? this.isActive,
     );
   }
 }
@@ -83,4 +110,12 @@ int _parseInt(Object? value) {
     return value.round();
   }
   return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+bool _parseBool(Object? value) {
+  if (value is bool) {
+    return value;
+  }
+  final normalized = value?.toString().toLowerCase();
+  return normalized == '1' || normalized == 'true';
 }

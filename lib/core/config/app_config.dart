@@ -1,9 +1,10 @@
 class AppConfig {
   AppConfig._();
 
-  static const String appName = 'QQ Jaya Cell';
+  static const String appName = 'Konterku';
 
-  static const String apiBaseUrl = 'https://qq-jaya-api.unaux.com';
-
-  static const String apiKey = 'qq-jaya-cell-local-key';
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://konterku-api.unaux.com',
+  );
 }
